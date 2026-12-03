@@ -16,7 +16,8 @@ The plugin lives at the repo root. User docs are in `README.md`.
 | `hooks/fixtures.ts`               | Test data in the shape of `gh` and `glab api` JSON output                                           |
 | `hooks/*.test.ts`                 | Unit tests                                                                                          |
 | `types/index.d.ts`                | Types of the plugin's own state (`PluginState`)                                                     |
-| `.agents/skills/`                 | Repo skills `verify` and `release` (`.claude/skills` links here)                                    |
+| `.agents/skills/`                 | Repo skills `myprlinks-verify` and `release` (`.claude/skills` links here)                          |
+| `scripts/check.sh`                | The gate: unit tests, manifest check and plugin directory check                                     |
 
 Claude Code writes `.claude-plugin/types/` beside the mod when it loads the mod from this folder, and writes it again after a Claude Code update. The folder's own `.gitignore` keeps it out of git. The first line of `claude-code/index.d.ts` names the Claude Code version that wrote it. A fresh clone gets the folder on the first load, such as `claude --plugin-dir .`. Do not edit it.
 
@@ -26,6 +27,7 @@ Run from the repo root.
 
 | Task                         | Command                                           |
 | ---------------------------- | ------------------------------------------------- |
+| Full gate (all three checks) | `bash scripts/check.sh`                           |
 | Unit tests                   | `claude plugin test .`                            |
 | Manifest and layout check    | `claude plugin validate . --strict`               |
 | Plugin directory check       | `claude plugin validate . --profile directory`    |
@@ -67,13 +69,22 @@ Groups show first. Keyless PRs go under a bare `other` header when a group exist
 
 ## Rules
 
-- Use made-up names only in examples, fixtures, tests and docs: orgs `acme`, `octo-org`; repos `acme/shop-api`, `acme/web`; users `octo-user`; keys `SHOP-214`, `ABC-123`. Never paste real API output, real org, repo or ticket names, or real user logins. The one exception: the `verify` skill adds public PRs of well-known open-source repos at run time.
+- Use made-up names only in examples, fixtures, tests and docs: orgs `acme`, `octo-org`; repos `acme/shop-api`, `acme/web`; users `octo-user`; keys `SHOP-214`, `ABC-123`. Never paste real API output, real org, repo or ticket names, or real user logins. The one exception: the `myprlinks-verify` skill adds public PRs of well-known open-source repos at run time.
 - Keep the plugin free of one team's conventions. Behaviour that fits only one setup goes behind a generic extension point, such as the title command.
 - Fixtures mirror the real JSON shape of `gh pr view --json` and `glab api`: same field names, same nesting.
 - Pure logic goes in `hooks/prs.ts` with unit tests. `hooks/register.tsx` holds only the wiring to Claude Code.
 - Every exported function, type and constant has a JSDoc block.
 
+## Definition of done
+
+A change is done when:
+
+- `bash scripts/check.sh` passes.
+- New pure logic in `hooks/prs.ts` has unit tests.
+- A behaviour change passes the repo skill `myprlinks-verify`.
+- The pull request into `main` is merged with a merge commit.
+
 ## Skills
 
-- `verify` (`.agents/skills/verify/SKILL.md`): drive a real session with this copy loaded and capture proof per scenario. Run it after a behaviour change.
+- `myprlinks-verify` (`.agents/skills/myprlinks-verify/SKILL.md`): drive a real session with this copy loaded and capture proof per scenario. Run it after a behaviour change.
 - `release` (`.agents/skills/release/SKILL.md`): bump the version, test, verify, commit, tag, push on the owner's yes.

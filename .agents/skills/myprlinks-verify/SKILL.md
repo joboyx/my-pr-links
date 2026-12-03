@@ -1,13 +1,13 @@
 ---
-name: verify
+name: myprlinks-verify
 description: Drives a real Claude Code session with this repo's copy of my-pr-links loaded, the way a user does, through tmux, and saves a screen capture per scenario with a pass or fail result. Use after a behaviour change, before a release, or when asked to prove the band works.
 ---
 
-# verify
+# myprlinks-verify
 
 Start `claude --plugin-dir <repo>` in a detached tmux session, type `/my-pr-links` commands, read the screen with `tmux capture-pane -p`, and save each capture as proof.
 
-Grouping rules (the key ladder, row title cleanup, shared-branch groups) have unit tests. Run `claude plugin test .` for them. This skill proves the wiring: load, commands, fetch, render, open and the title command.
+Grouping rules (the key ladder, row title cleanup, shared-branch groups) have unit tests. Run the gate `bash scripts/check.sh` for them. This skill proves the wiring: load, commands, fetch, render, open and the title command.
 
 ## Control
 
@@ -169,3 +169,7 @@ End with this table. Give the proof file as the full path under `$OUT`.
 | 14 | Stack lookup fails       | pass/fail | `$OUT/14-stack-fails.txt`    |
 
 Under the table, quote the band lines from the capture of each failed scenario.
+
+## Learned gotchas
+
+When a step in this skill fails or misleads and you verify the fix in the same session, add one dated line here: the symptom, then the fix. When gotchas collect around one cause, fix the cause in the tool and delete them.
