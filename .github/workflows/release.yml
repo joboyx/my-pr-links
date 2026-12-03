@@ -70,7 +70,7 @@ jobs:
         if: steps.tag.outputs.version != ''
         env:
           TAG: ${{ steps.tag.outputs.tag }}
-          NOTES: ${{ runner.temp }}/release-notes.md
+          RELEASE_NOTES_FILE: ${{ runner.temp }}/release-notes.md
         run: |
           set -euo pipefail
           # awk (not grep or head) reads all its input and always exits 0, so
@@ -78,13 +78,13 @@ jobs:
           if prev=$(git describe --tags --abbrev=0 --match 'my-pr-links--v*' "${TAG}^" 2>/dev/null); then
             echo "notes: ${prev}..${TAG}"
             git log --no-merges --pretty='- %s' "${prev}..${TAG}" \
-              | awk '!/^- chore\(release\):/' >"$NOTES"
+              | awk '!/^- chore\(release\):/' >"$RELEASE_NOTES_FILE"
           else
             echo "notes: first release, at most 50 lines"
             git log --no-merges --pretty='- %s' "${TAG}" \
-              | awk '!/^- chore\(release\):/' | awk 'NR <= 50' >"$NOTES"
+              | awk '!/^- chore\(release\):/' | awk 'NR <= 50' >"$RELEASE_NOTES_FILE"
           fi
-          cat "$NOTES"
+          cat "$RELEASE_NOTES_FILE"
 
       - name: Push main and the tag
         if: steps.tag.outputs.version != ''
@@ -104,7 +104,7 @@ jobs:
         env:
           TAG: ${{ steps.tag.outputs.tag }}
           VERSION: ${{ steps.tag.outputs.version }}
-          NOTES: ${{ runner.temp }}/release-notes.md
+          RELEASE_NOTES_FILE: ${{ runner.temp }}/release-notes.md
         run: |
           gh release create "$TAG" --verify-tag --latest \
-            --title "my-pr-links ${VERSION}" --notes-file "$NOTES"
+            --title "my-pr-links ${VERSION}" --notes-file "$RELEASE_NOTES_FILE"
