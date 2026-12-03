@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Tag the checked-out main commit with the next free plugin version and push it.
+# Tag the checked-out main commit with the next free plugin version, in this
+# checkout only. It never pushes: the release workflow pushes main and the tag
+# in one atomic push after the gate passed on the release commit.
 #
-# Usage: scripts/tag-release.sh [--no-push]   (from a full clone whose origin is the repository)
+# Usage: scripts/tag-release.sh   (from a full clone whose origin is the repository)
 #
 # The script prints the version (X.Y.Z) on stdout and nothing else. It prints
 # nothing when it skips. Progress and git output go to stderr.
@@ -16,20 +18,13 @@
 # - When the version changes, set it in plugin.json (and in the marketplace
 #   entry when that entry has a `version`), in one `chore(release): vX.Y.Z`
 #   commit by github-actions[bot].
-# - Make the annotated tag with the message `<name> X.Y.Z`. Unless --no-push,
-#   push main and the tag with `--atomic`. When origin refuses main (a newer
-#   merge landed first), it refuses the tag too.
+# - Make the annotated tag with the message `<name> X.Y.Z`.
 set -euo pipefail
 
-push=1
-case "${1:-}" in
-  "") ;;
-  --no-push) push=0 ;;
-  *)
-    echo 'usage: scripts/tag-release.sh [--no-push]' >&2
-    exit 2
-    ;;
-esac
+if (($#)); then
+  echo 'usage: scripts/tag-release.sh' >&2
+  exit 2
+fi
 
 # Keep stdout for the chosen version.
 exec 3>&1 1>&2
@@ -102,7 +97,4 @@ fi
 
 tag="${name}--v${version}"
 git "${bot[@]}" tag -a "$tag" -m "${name} ${version}"
-if ((push)); then
-  git push --atomic origin HEAD:main "$tag"
-fi
 echo "$version" >&3

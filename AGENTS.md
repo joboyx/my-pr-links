@@ -18,7 +18,7 @@ The plugin lives at the repo root. User docs are in `README.md`.
 | `types/index.d.ts`                | Types of the plugin's own state (`PluginState`)                                                     |
 | `.agents/skills/`                 | Repo skill `myprlinks-verify` (`.claude/skills` links here)                                         |
 | `scripts/check.sh`                | The gate: release chain tests, unit tests, manifest check and plugin directory check                |
-| `scripts/tag-release.sh`          | Release script that CI runs: next free version, `chore(release)` commit, tag, atomic push           |
+| `scripts/tag-release.sh`          | Release script that CI runs: next free version, `chore(release)` commit and tag, local only         |
 | `scripts/release.test.sh`         | Tests of the tag script (temp bare origin) and guards on the workflow files                         |
 | `.github/workflows/ci.yml`        | CI on every PR and `main` push: `check` (the gate), then `release-gate` and `release` on `main`     |
 | `.github/workflows/release.yml`   | Called by `ci.yml` only (`workflow_call`): tag, check, push, publish the GitHub Release             |
@@ -43,11 +43,11 @@ After a code change in a running session, run `/reload-plugins`, or restart `cla
 
 ## Release
 
-A merge to `main` is a release; nobody tags or publishes by hand. When the `check` job passes on a `main` push and that commit is still the tip of `main`, CI runs `scripts/tag-release.sh`: it bumps the patch of `version` in `.claude-plugin/plugin.json` past every taken tag, commits `chore(release): vX.Y.Z` as `github-actions[bot]`, makes the annotated tag `my-pr-links--vX.Y.Z` (the `claude plugin tag` format), pushes `main` and the tag in one atomic push, and publishes the GitHub Release with the commit list since the previous tag.
+A merge to `main` is a release; nobody tags or publishes by hand. When the `check` job passes on a `main` push and that commit is still the tip of `main`, CI runs `scripts/tag-release.sh`: it bumps the patch of `version` in `.claude-plugin/plugin.json` past every taken tag, commits `chore(release): vX.Y.Z` as `github-actions[bot]` and makes the annotated tag `my-pr-links--vX.Y.Z` (the `claude plugin tag` format), in the runner's checkout only. `release.yml` then runs the gate on that commit, pushes `main` and the tag in one atomic push, and publishes the GitHub Release with the commit list since the previous tag.
 
 - For new behaviour with the old kept, raise the minor version in `plugin.json` in the pull request; for a removed or changed command, env var or behaviour, raise the major. CI releases that version when its tag is free.
 - `main` has no ruleset, so the release job pushes with `GITHUB_TOKEN`. A push made with `GITHUB_TOKEN` starts no workflow, so the release commit does not release again.
-- Never add a push or tag trigger to `release.yml`, and keep every check job in the `needs` of `release-gate`: `scripts/release.test.sh` fails otherwise.
+- Never add a push or tag trigger to `release.yml`, keep every check job in the `needs` of `release-gate`, and keep the one atomic push between the check and the publish: `scripts/release.test.sh` fails otherwise.
 
 ## Group keys
 

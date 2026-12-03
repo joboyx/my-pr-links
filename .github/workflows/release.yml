@@ -11,7 +11,7 @@
 # chore(release) commit on main does not start ci.yml again (no release loop).
 #
 # Order: tag-release.sh makes the commit and the tag only in this checkout
-# (--no-push). The gate runs again on the release commit. The push of main and
+# (it never pushes). The gate runs again on the release commit. The push of main and
 # the tag comes only after that, so a failed check leaves no tag and no commit
 # on GitHub. The push is atomic: when main moved after the release gate, the
 # push is refused and nothing lands.
@@ -55,7 +55,7 @@ jobs:
         name: Tag the release locally
         run: |
           set -euo pipefail
-          version=$(bash scripts/tag-release.sh --no-push)
+          version=$(bash scripts/tag-release.sh)
           if [[ -z "$version" ]]; then
             echo "skip: nothing to release"
           fi

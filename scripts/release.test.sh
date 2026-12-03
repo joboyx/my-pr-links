@@ -3,9 +3,11 @@
 # origin, and guards on the workflow files.
 #
 # The workflow guards fail when a check job of ci.yml is missing from the
-# needs of release-gate, when a check job sets continue-on-error, when CI stops
-# running the gate, when release.yml gets a trigger of its own, or when the tag
-# prefix in release.yml no longer matches the plugin name.
+# needs of release-gate, when the release job stops needing the gate, when a
+# job sets continue-on-error, when CI stops running the gate, when release.yml
+# gets a trigger of its own, when its push is not one atomic push after the
+# check and before the publish, or when the tag prefix in release.yml no longer
+# matches the plugin name.
 #
 # Usage: bash scripts/release.test.sh   (exits non-zero when a test fails)
 set -euo pipefail
@@ -131,20 +133,19 @@ first_run_tags_without_commit() {
   expect_eq "$(git -C "$work" rev-parse HEAD)" "$head" HEAD
   expect_eq "$(git -C "$work" cat-file -t acme-tool--v1.4.0)" tag "tag object type"
   expect_eq "$(git -C "$work" tag -l --format='%(contents:subject)' acme-tool--v1.4.0)" "acme-tool 1.4.0" "tag message"
-  expect_eq "$(remote_ref refs/tags/acme-tool--v1.4.0)" "$head" "tag on origin"
-  expect_eq "$(remote_ref refs/heads/main)" "$head" "main on origin"
+  expect_eq "$(remote_ref refs/tags/acme-tool--v1.4.0)" '' "tag on origin (the script never pushes)"
 }
 
 later_commit_bumps_patch() {
   new_repo bump
   tag_release
   commit_change 'feat: second'
-  local feature head
+  local feature before
   feature=$(git -C "$work" rev-parse HEAD)
+  before=$(remote_ref refs/heads/main)
   tag_release
   expect_eq "$status" 0 "exit status ($(cat "$dir/err"))"
   expect_eq "$out" 1.4.1 stdout
-  head=$(git -C "$work" rev-parse HEAD)
   expect_eq "$(git -C "$work" log -1 --pretty=%s)" 'chore(release): v1.4.1' subject
   expect_eq "$(git -C "$work" log -1 --pretty='%an|%cn')" "$bot|$bot" "author and committer"
   expect_eq "$(git -C "$work" rev-parse HEAD^)" "$feature" parent
@@ -152,8 +153,9 @@ later_commit_bumps_patch() {
   expect_eq "$(manifest_version "$work/.claude-plugin/plugin.json")" 1.4.1 "plugin.json version"
   expect_eq "$(git -C "$work" show --name-only --pretty= HEAD)" .claude-plugin/plugin.json "files in the release commit"
   expect_eq "$(git -C "$work" status --porcelain)" '' "clean tree"
-  expect_eq "$(remote_ref refs/heads/main)" "$head" "main on origin"
-  expect_eq "$(remote_ref refs/tags/acme-tool--v1.4.1)" "$head" "tag on origin"
+  expect_eq "$(git -C "$work" rev-parse 'acme-tool--v1.4.1^{commit}')" "$(git -C "$work" rev-parse HEAD)" "tag on the release commit"
+  expect_eq "$(remote_ref refs/heads/main)" "$before" "main on origin (the script never pushes)"
+  expect_eq "$(remote_ref refs/tags/acme-tool--v1.4.1)" '' "tag on origin (the script never pushes)"
 }
 
 marketplace_version_moves_with_the_manifest() {
@@ -178,7 +180,7 @@ raised_minor_is_released_as_is() {
   tag_release
   expect_eq "$out" 1.5.0 stdout
   expect_eq "$(git -C "$work" rev-parse HEAD)" "$head" "no release commit"
-  expect_eq "$(remote_ref refs/tags/acme-tool--v1.5.0)" "$head" "tag on origin"
+  expect_eq "$(git -C "$work" tag --points-at HEAD)" acme-tool--v1.5.0 tag
 }
 
 skips_a_release_commit() {
@@ -201,6 +203,15 @@ skips_a_tagged_head() {
   grep -q 'skip: HEAD is already tagged acme-tool--v1.4.0' "$dir/err" || fail "no skip message"
 }
 
+releases_a_head_with_only_another_tag() {
+  new_repo foreign
+  git -C "$work" "${author[@]}" tag -a build-7 -m 'build 7'
+  tag_release
+  expect_eq "$status" 0 "exit status ($(cat "$dir/err"))"
+  expect_eq "$out" 1.4.0 stdout
+  expect_eq "$(git -C "$work" tag --points-at HEAD | sort | tr '\n' ' ')" 'acme-tool--v1.4.0 build-7 ' tags
+}
+
 skips_a_tag_taken_only_on_origin() {
   new_repo taken
   git -C "$work" checkout -q -b side
@@ -216,41 +227,14 @@ skips_a_tag_taken_only_on_origin() {
   expect_eq "$status" 0 "exit status ($(cat "$dir/err"))"
   expect_eq "$out" 1.4.1 stdout
   expect_eq "$(remote_ref refs/tags/acme-tool--v1.4.0)" "$side" "taken tag unchanged"
-  expect_eq "$(remote_ref refs/tags/acme-tool--v1.4.1)" "$(git -C "$work" rev-parse HEAD)" "new tag on origin"
+  expect_eq "$(git -C "$work" tag --points-at HEAD)" acme-tool--v1.4.1 "new tag"
 }
 
-no_push_leaves_origin_unchanged() {
-  new_repo nopush
-  tag_release
-  commit_change 'fix: second'
-  local before
-  before=$(remote_ref refs/heads/main)
-  tag_release --no-push
-  expect_eq "$out" 1.4.1 stdout
-  expect_eq "$(git -C "$work" cat-file -t acme-tool--v1.4.1)" tag "local tag"
-  expect_eq "$(remote_ref refs/heads/main)" "$before" "main on origin"
-  expect_eq "$(remote_ref refs/tags/acme-tool--v1.4.1)" '' "tag on origin"
-}
-
-refused_push_leaves_no_tag() {
-  new_repo refused
-  tag_release
-  # A newer merge lands on origin while this run tags an older commit.
-  git clone -q "$origin" "$dir/other"
-  echo newer >"$dir/other/newer.txt"
-  git -C "$dir/other" add newer.txt
-  git -C "$dir/other" "${author[@]}" commit -q -m 'feat: newer'
-  git -C "$dir/other" push -q origin main
-  commit_change 'feat: older'
-  tag_release
-  [[ "$status" != 0 ]] || fail "expected a non-zero exit"
-  expect_eq "$(remote_ref refs/tags/acme-tool--v1.4.1)" '' "tag on origin"
-}
-
-rejects_a_bad_argument() {
+rejects_an_argument() {
   new_repo usage
-  tag_release --push-now
+  tag_release --push
   expect_eq "$status" 2 "exit status"
+  expect_eq "$(git -C "$work" tag -l)" '' tags
 }
 
 reads_the_real_manifest() {
@@ -261,7 +245,7 @@ reads_the_real_manifest() {
   local name version
   name=$(sed -nE 's/^  "name": "([^"]*)",?$/\1/p' "$root/.claude-plugin/plugin.json")
   version=$(manifest_version "$root/.claude-plugin/plugin.json")
-  tag_release --no-push
+  tag_release
   expect_eq "$status" 0 "exit status ($(cat "$dir/err"))"
   expect_eq "$out" "$version" stdout
   expect_eq "$(git -C "$work" tag --points-at HEAD)" "${name}--v${version}" tag
@@ -300,15 +284,42 @@ gate_needs_every_check_job() {
   job_body "$ci" release-gate | grep -q "if: github.event_name == 'push' && github.ref == 'refs/heads/main'" ||
     fail "release-gate must run only on a push to main"
   job_body "$ci" release | grep -q 'uses: ./.github/workflows/release.yml' || fail "release must call release.yml"
+  job_body "$ci" release | grep -qx '    needs: release-gate' || fail "release must need release-gate"
+  job_body "$ci" release | grep -qx "    if: needs.release-gate.outputs.current == 'true'" ||
+    fail "release must run only when release-gate found the commit at the tip of main"
 }
 
-check_jobs_never_continue_on_error() {
-  local job
-  for job in $(jobs_of "$ci"); do
-    if job_body "$ci" "$job" | grep -v '^ *#' | grep -q 'continue-on-error:'; then
-      fail "job $job sets continue-on-error"
-    fi
+no_job_continues_on_error() {
+  local file job
+  for file in "$ci" "$release"; do
+    for job in $(jobs_of "$file"); do
+      if job_body "$file" "$job" | grep -v '^ *#' | grep -q 'continue-on-error:'; then
+        fail "job $job of ${file##*/} sets continue-on-error"
+      fi
+    done
   done
+}
+
+# The line number of a step name in release.yml, or 0 when it is missing.
+step_line() {
+  awk -v want="$1" '$0 ~ "^ *(- )?name: " { sub(/^ *(- )?name: /, ""); if ($0 == want) { print NR; found = 1; exit } }
+    END { if (!found) print 0 }' "$release"
+}
+
+release_pushes_atomically_after_the_check() {
+  grep -qx '        run: git push --atomic origin HEAD:main "$TAG"' "$release" ||
+    fail 'release.yml must push with: git push --atomic origin HEAD:main "$TAG"'
+  [[ $(grep -v '^ *#' "$release" | grep -c 'git push') == 1 ]] || fail "release.yml must push in one step only"
+  local tag check push publish
+  tag=$(step_line 'Tag the release locally')
+  check=$(step_line 'Check the release commit')
+  push=$(step_line 'Push main and the tag')
+  publish=$(step_line 'Publish the GitHub Release')
+  ((tag > 0 && check > tag && push > check && publish > push)) ||
+    fail "release.yml steps must run in this order: tag, check, push, publish (lines $tag $check $push $publish)"
+  if grep -v '^ *#' "$root/scripts/tag-release.sh" | grep -q 'git push'; then
+    fail "tag-release.sh must not push; release.yml owns the push"
+  fi
 }
 
 ci_runs_the_gate() {
@@ -338,15 +349,15 @@ run 'tag-release: a marketplace version moves with the manifest' marketplace_ver
 run 'tag-release: a raised minor version is released as is' raised_minor_is_released_as_is
 run 'tag-release: skips a chore(release) HEAD' skips_a_release_commit
 run 'tag-release: skips a HEAD that has a release tag' skips_a_tagged_head
+run 'tag-release: releases a HEAD that has only another tag' releases_a_head_with_only_another_tag
 run 'tag-release: skips a tag taken only on origin' skips_a_tag_taken_only_on_origin
-run 'tag-release: --no-push leaves origin unchanged' no_push_leaves_origin_unchanged
-run 'tag-release: a refused push leaves no tag on origin' refused_push_leaves_no_tag
-run 'tag-release: rejects an unknown argument' rejects_a_bad_argument
+run 'tag-release: rejects any argument' rejects_an_argument
 run 'tag-release: reads the real plugin manifest' reads_the_real_manifest
-run 'ci.yml: release-gate needs every check job' gate_needs_every_check_job
-run 'ci.yml: no job sets continue-on-error' check_jobs_never_continue_on_error
+run 'ci.yml: release-gate needs every check job; release needs the gate' gate_needs_every_check_job
+run 'ci.yml, release.yml: no job sets continue-on-error' no_job_continues_on_error
 run 'ci.yml: the check job runs the gate' ci_runs_the_gate
 run 'release.yml: workflow_call is its only trigger' release_has_no_trigger_of_its_own
+run 'release.yml: one atomic push, after the check and before the publish' release_pushes_atomically_after_the_check
 run 'release.yml: the tag matches the plugin name' release_tag_matches_the_plugin_name
 
 if ((failures)); then
