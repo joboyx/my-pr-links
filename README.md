@@ -219,7 +219,7 @@ The mod runs these commands as you, with no shell:
 
 ### How do I see my pull requests inside Claude Code?
 
-Install the mod and log in `gh` or `glab`. The band then lists every PR that the session and its subagents create or update. To add a PR that the session did not touch, run `/my-pr-links add <url>`.
+Install the mod and log in `gh` or `glab`. The band then lists the PRs that the session and its subagents create or update with `gh pr create` or `gh pr edit`, `glab mr create` or `glab mr update`, the matching `gh api` or `glab api` calls, or an MCP tool that creates or updates a PR. To add any other PR, run `/my-pr-links add <url>`.
 
 ### Does it work with self-hosted GitLab and GitHub Enterprise?
 
@@ -227,7 +227,7 @@ Self-hosted GitLab works: the mod calls `glab` with the host of the merge reques
 
 ### How do I group pull requests by Jira ticket?
 
-Put the ticket key in the branch name (`feature/ABC-123-retry`), the commit scope (`feat(ABC-123): …`), a title prefix (`ABC-123: …`) or a `Refs: ABC-123` line in the description. See [Grouping](#grouping). To show the ticket title next to the key, set a [title command](#title-command).
+Put the ticket key in the branch name (`feature/ABC-123-retry`), a commit-style scope in the PR title (`feat(ABC-123): …`), a title prefix (`ABC-123: …`) or a `Refs: ABC-123` line in the description. See [Grouping](#grouping). To show the ticket title next to the key, set a [title command](#title-command).
 
 ### Does my-pr-links send my data anywhere?
 
