@@ -4,6 +4,8 @@ node_modules/
 
 # Keep these even when a global ignore file drops them.
 !AGENTS.md
-!CLAUDE.md
+!.agents/
 !.claude/
+.claude/worktrees/
 !.claude-plugin/
+.claude/settings.local.json

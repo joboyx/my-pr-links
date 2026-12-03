@@ -46,7 +46,7 @@ All three must exit 0. `--strict` fails on any warning, such as an unknown manif
 
 ## 4. Verify
 
-Run the `verify` skill. Every scenario must pass. Keep its report table for step 8.
+Run the `myprlinks-verify` skill. Every scenario must pass. Keep its report table for step 8.
 
 ## 5. Check commit identities
 
