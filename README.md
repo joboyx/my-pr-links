@@ -4,11 +4,33 @@
 
 <h1 align="center">my-pr-links</h1>
 
-<p align="center">A Claude Code mod that shows the pull requests of your session in a band above the prompt, with their state, CI, approvals and the next action.</p>
+<p align="center"><strong>Every PR of your session, one glance above the prompt.</strong></p>
+
+<p align="center">A Claude Code mod that shows the GitHub pull requests and GitLab merge requests of your session in a band above the prompt, with their state, CI, approvals and the next action, grouped by ticket key or shared branch.</p>
+
+<p align="center">
+  <a href="https://github.com/joboyx/my-pr-links/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/joboyx/my-pr-links/ci.yml?branch=main&amp;label=CI" alt="CI status"></a>
+  <a href="https://github.com/joboyx/my-pr-links/releases/latest"><img src="https://img.shields.io/github/v/release/joboyx/my-pr-links?label=release&amp;display_name=release" alt="Latest release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
+</p>
+
+<p align="center">
+  <a href="https://code.claude.com/docs/en/plugins"><img src="https://img.shields.io/badge/Claude%20Code-plugin-d97757.svg?logo=claude&amp;logoColor=white" alt="Claude Code plugin"></a>
+  <a href="#requirements"><img src="https://img.shields.io/badge/Claude%20Code-2.1.287%2B-d97757.svg" alt="Requires Claude Code 2.1.287 or later"></a>
+  <a href="#what-it-runs"><img src="https://img.shields.io/badge/works%20with-GitHub%20%C2%B7%20GitLab-6f42c1.svg" alt="Works with GitHub and GitLab"></a>
+</p>
+
+<p align="center">
+  <a href="#install"><strong>Install</strong></a> ·
+  <a href="#features">Features</a> ·
+  <a href="#usage">Usage</a> ·
+  <a href="#grouping">Grouping</a> ·
+  <a href="#faq">FAQ</a>
+</p>
 
 ![The my-pr-links band above the Claude Code prompt. Three ticket groups from apache/kafka (KAFKA-21269 with a failed CI run, KAFKA-21181 with two PRs ready to merge, KAFKA-21309 with a draft) and an "other" group with two cli/cli PRs. Each header shows the ticket key, a title from the title command and the next action, such as "fix CI #23859" or "you merge #23885".](docs/images/band.png)
 
-## What you get
+## Features
 
 - **Session tracking.** The band lists the PRs that the session and its subagents created or updated. Add any other PR with `/my-pr-links add <url>`.
 - **GitHub and GitLab.** GitHub PRs come through `gh`, GitLab merge requests through `glab`.
@@ -193,6 +215,24 @@ The mod runs these commands as you, with no shell:
 | The title command   | Once per ticket key per fetch, when you set one                  |
 | `$BROWSER`, `uname`, `explorer.exe`, `open` or `xdg-open` | When you click a ref or a CI cell, or run `/my-pr-links open` |
 
+## FAQ
+
+### How do I see my pull requests inside Claude Code?
+
+Install the mod and log in `gh` or `glab`. The band then lists every PR that the session and its subagents create or update. To add a PR that the session did not touch, run `/my-pr-links add <url>`.
+
+### Does it work with self-hosted GitLab and GitHub Enterprise?
+
+Self-hosted GitLab works: the mod calls `glab` with the host of the merge request URL, so log `glab` in to that host. On GitHub, the mod tracks `github.com` PRs only. GitHub Enterprise Server PRs do not show.
+
+### How do I group pull requests by Jira ticket?
+
+Put the ticket key in the branch name (`feature/ABC-123-retry`), the commit scope (`feat(ABC-123): …`), a title prefix (`ABC-123: …`) or a `Refs: ABC-123` line in the description. See [Grouping](#grouping). To show the ticket title next to the key, set a [title command](#title-command).
+
+### Does my-pr-links send my data anywhere?
+
+No. The mod makes no network calls of its own. It runs `gh` and `glab` as you, with your logins, and the title command when you set one. See [What it runs](#what-it-runs).
+
 ## Limits
 
 - Rule 5 compares branch names only. GitHub web-editor branches such as `patch-1` in different repos can form one shared-branch group.
@@ -207,3 +247,5 @@ See [AGENTS.md](AGENTS.md).
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+<p align="center">If my-pr-links saves you a trip to the browser, a star on GitHub helps other people find it.</p>
