@@ -63,7 +63,14 @@ cat > "$OUT/bin-nogh/gh" <<EOF
 if [ "\$1 \$2" = "pr list" ]; then echo "stub: pr list fails" >&2; exit 1; fi
 exec '$(command -v gh)' "\$@"
 EOF
-chmod +x "$OUT/bin/browser" "$OUT/bin/title" "$OUT/bin-nogh/gh"
+# gh stub for scenario 15: `gh pr ready` prints gh's success line and changes no PR; every other call runs the real gh.
+mkdir -p "$OUT/bin-ghready"
+cat > "$OUT/bin-ghready/gh" <<EOF
+#!/bin/sh
+if [ "\$1 \$2" = "pr ready" ]; then echo '✓ Pull request cli/cli#14767 is marked as "ready for review"'; exit 0; fi
+exec '$(command -v gh)' "\$@"
+EOF
+chmod +x "$OUT/bin/browser" "$OUT/bin/title" "$OUT/bin-nogh/gh" "$OUT/bin-ghready/gh"
 
 cat > "$OUT/lib.sh" <<EOF
 REPO='$REPO'
@@ -111,7 +118,7 @@ Between two `add` commands, wait up to 4 s for the reply to the first one: `wait
 
 ## Scenarios
 
-Session A runs with no title command. Session B runs with the title command stub. Session C runs with a `BROWSER` that does not exist. Session D runs with a `gh` that fails the chain lookups.
+Session A runs with no title command. Session B runs with the title command stub. Session C runs with a `BROWSER` that does not exist. Session D runs with a `gh` that fails the chain lookups. Session E runs with a `gh` whose `pr ready` is a stub.
 
 ```sh
 . "<OUT>/lib.sh"; A=prl-a-<timestamp>
@@ -135,13 +142,14 @@ ready "$A"; snap "$A" 00-start
 | 12  | Open CI via `$BROWSER`    | `N=$(wc -l < "$OUT/opened.txt")`; `send "$A" '/my-pr-links open #14767 ci'`; `wait_for "$A" 'Opened CI of'`; `snap "$A" 12-open-ci`; `tail -n +$((N+1)) "$OUT/opened.txt"                                                                                                                                                                                                          | tail -1`                                                                                                                                                                                                                 | The last line that this step added to `opened.txt` is a check page such as `https://github.com/cli/cli/actions/runs/<id>/job/<id>`, not the PR URL; reply starts `Opened CI of cli #14767`; the reply `No CI page for #14767.` is also a pass (the PR has no checks), and then this step adds no line |
 | 13  | Stack members             | `send` `add` for `cli/cli/pull/14923` (a middle PR of the open draft chain #14920 → … → #14927 on `trunk`); `wait_for "$A" 'Added #14923' 4`; `wait_for "$A" '#14920 +cli .*in stack' 60`; `snap "$A" 13-stack`; `tmux capture-pane -p -e -t "$A" > "$OUT/13-stack-ansi.txt"`; `send "$A" '/my-pr-links refresh'`; `wait_for "$A" '5 PRs from this session'`; `snap "$A" 13b-stack-refresh` | Before and after the refresh, rows `#14920`, `#14921` and `#14922`, and every open PR below `#14923` in the chain, show `in stack`, in chain order; in `13-stack-ansi.txt` their refs carry SGR 2 (dim, `ESC[2m`) and the `#14923` ref does not; `#14923` shows `⧗ after #14922` with no `in stack` mark; the refresh reply is `5 PRs from this session` (the 5 tracked PRs of session A; members are not counted). If the chain is gone, pick another open chain on a well-known repo with `gh pr list --base <head>` | |
 | 14  | Stack lookup fails        | `D=prl-d-<timestamp>`; `start "$D" "PATH=$OUT/bin-nogh:$PATH"` (the `gh` stub from Setup); `ready "$D"`; `send` `add` for `cli/cli/pull/14923`; `wait_for "$D" '#14923 +cli ' 60`; `snap "$D" 14-stack-fails` | The row `#14923` shows with no `⧗ after` mark; no `in stack` row and no error line show | |
+| 15  | State command tracked     | `E=prl-e-<timestamp>`; `start "$E" "PATH=$OUT/bin-ghready:$PATH"` (the `gh` stub from Setup); `ready "$E"`; `send "$E" 'Run exactly command -v gh with the Bash tool.'`; `wait_for "$E" 'bin-ghready/gh' 90` (stop here if the path is another `gh`: the real one must not run `pr ready`); `send "$E" 'Run exactly gh pr ready 14767 -R cli/cli with the Bash tool.'`; when a permission prompt shows, send `Enter` (Yes); `wait_for "$E" '#14767 +cli ' 90`; `snap "$E" 15-state-command` | The Bash output is the stub line `✓ Pull request cli/cli#14767 is marked as "ready for review"`; the band row `#14767 +cli` shows with no `add` in session E | |
 
 For each scenario, compare the capture with the pass rule. On a fail, keep the capture, take one more capture after 10 s (a fetch can be slow), and record both.
 
 ## Cleanup
 
 ```sh
-tmux kill-session -t "$A"; tmux kill-session -t "$B"; tmux kill-session -t "$C"; tmux kill-session -t "$D"
+tmux kill-session -t "$A"; tmux kill-session -t "$B"; tmux kill-session -t "$C"; tmux kill-session -t "$D"; tmux kill-session -t "$E"
 tmux ls 2>/dev/null | grep prl- || echo "no verify sessions left"
 ```
 
@@ -167,6 +175,7 @@ End with this table. Give the proof file as the full path under `$OUT`.
 | 12 | Open CI via `$BROWSER`   | pass/fail | `$OUT/opened.txt`, `$OUT/12-open-ci.txt` |
 | 13 | Stack members            | pass/fail | `$OUT/13-stack.txt`, `$OUT/13-stack-ansi.txt`, `$OUT/13b-stack-refresh.txt` |
 | 14 | Stack lookup fails       | pass/fail | `$OUT/14-stack-fails.txt`    |
+| 15 | State command tracked    | pass/fail | `$OUT/15-state-command.txt`  |
 
 Under the table, quote the band lines from the capture of each failed scenario.
 

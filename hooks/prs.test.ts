@@ -1094,6 +1094,102 @@ test('glab mr update, gh pr edit and an MCP update tool yield the PR they change
   expect(trackedUrls('Bash', { command: 'glab mr view 42' }, update)).toEqual([]);
 });
 
+const DOCS_12 = 'https://github.com/octo-org/docs/pull/12';
+
+test('gh pr state commands with a number and -R yield the PR they changed', () => {
+  const calls: [command: string, result: string][] = [
+    [
+      'gh pr ready 12 -R octo-org/docs',
+      '✓ Pull request octo-org/docs#12 is marked as "ready for review"',
+    ],
+    [
+      'gh pr merge --squash 12 -R octo-org/docs',
+      '✓ Squashed and merged pull request octo-org/docs#12 (Fix retry)',
+    ],
+    [
+      'gh pr close 12 --comment "Superseded by #13" -R octo-org/docs',
+      '✓ Closed pull request octo-org/docs#12 (Fix retry)',
+    ],
+    [
+      'gh pr reopen 12 --repo octo-org/docs',
+      '✓ Reopened pull request octo-org/docs#12 (Fix retry)',
+    ],
+    ['gh pr review --approve 12 -R octo-org/docs', '✓ Approved pull request octo-org/docs#12'],
+    [
+      'gh pr review --body "Looks good" 12 -R octo-org/docs',
+      '✓ Reviewed pull request octo-org/docs#12',
+    ],
+    ['gh pr comment 12 -R octo-org/docs --body "Retry fixed"', ''],
+    ['gh pr edit -R octo-org/docs 12 --title "Fix retry"', ''],
+  ];
+
+  for (const [command, result] of calls) {
+    expect(trackedUrls('Bash', { command }, result)).toEqual([DOCS_12]);
+  }
+});
+
+test('gh pr state: --repo= with a github.com prefix and a quoted #12 selector', () => {
+  const command = `gh pr merge '#12' --repo=github.com/octo-org/docs --merge`;
+  const result = '✓ Merged pull request octo-org/docs#12 (Fix retry)';
+
+  expect(trackedUrls('Bash', { command }, result)).toEqual([DOCS_12]);
+});
+
+test('gh pr state: a PR URL selector yields that URL', () => {
+  const command = 'gh pr merge https://github.com/octo-org/docs/pull/12 --squash';
+  const result = '✓ Squashed and merged pull request octo-org/docs#12 (Fix retry)';
+
+  expect(trackedUrls('Bash', { command }, result)).toEqual([DOCS_12]);
+});
+
+test('gh pr ready after gh auth switch, its output cut by tail, yields the PR', () => {
+  const command =
+    'gh auth switch --user octo-user && gh pr ready 12 -R octo-org/docs 2>&1 | tail -2';
+
+  expect(trackedUrls('Bash', { command }, '✓ Switched active account\n')).toEqual([DOCS_12]);
+});
+
+test('gh pr state: a variable, branch or missing repo falls back to the output URL', () => {
+  const comment = `${DOCS_12}#issuecomment-1\n`;
+  const ready = '✓ Pull request octo-org/docs#12 is marked as "ready for review"';
+
+  expect(
+    trackedUrls('Bash', { command: 'gh pr comment "$PR" -R octo-org/docs -b x' }, comment),
+  ).toEqual([DOCS_12]);
+  expect(trackedUrls('Bash', { command: 'gh pr comment fix-retry --body x' }, comment)).toEqual([
+    DOCS_12,
+  ]);
+  expect(trackedUrls('Bash', { command: 'gh pr ready 12 -R "${REPO}"' }, ready)).toEqual([]);
+  expect(trackedUrls('Bash', { command: 'gh pr ready 12' }, ready)).toEqual([]);
+  // An unquoted # starts a shell comment: gh gets no selector and no repo.
+  expect(trackedUrls('Bash', { command: 'gh pr ready #12 -R octo-org/docs' }, ready)).toEqual([]);
+});
+
+test('gh pr state: a repo on another host derives nothing', () => {
+  const command = 'gh pr ready 12 -R ghe.example.com/octo-org/docs';
+  const result = '✓ Pull request octo-org/docs#12 is marked as "ready for review"';
+
+  expect(trackedUrls('Bash', { command }, result)).toEqual([]);
+});
+
+test('gh pr state: a PR or repo that does not exist is not tracked', () => {
+  const pr =
+    'GraphQL: Could not resolve to a PullRequest with the number of 999. (repository.pullRequest)';
+  const repo =
+    "GraphQL: Could not resolve to a Repository with the name 'octo-org/doc'. (repository)";
+
+  expect(trackedUrls('Bash', { command: 'gh pr ready 999 -R octo-org/docs' }, pr)).toEqual([]);
+  expect(trackedUrls('Bash', { command: 'gh pr close 12 -R octo-org/doc' }, repo)).toEqual([]);
+});
+
+test('read-only gh pr commands track nothing', () => {
+  for (const verb of ['view', 'list', 'checks', 'diff', 'status', 'checkout']) {
+    const command = `gh pr ${verb} 12 -R octo-org/docs`;
+
+    expect(trackedUrls('Bash', { command }, `url:\t${DOCS_12}\n`)).toEqual([]);
+  }
+});
+
 const put = (path: string, tail = '') => `glab api -X PUT "${path}" -f assignee_ids=1${tail}`;
 const webPath = 'projects/acme%2Fplatform%2Fweb/merge_requests/57';
 const WEB_57 = 'https://gitlab.com/acme/platform/web/-/merge_requests/57';
