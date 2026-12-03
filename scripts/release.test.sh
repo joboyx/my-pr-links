@@ -16,9 +16,11 @@ trap 'rm -rf "$tmp"' EXIT
 
 # Git reads an empty global config and no system config, so the host git config
 # is never used or changed. The test's own commits name a test author; the
-# script's release commit must not inherit it.
+# script's release commit must not inherit it. useConfigOnly stops git from
+# making up an identity from the host and user name, as on a CI runner, so a
+# commit or tag with no explicit identity fails here too.
 export GIT_CONFIG_GLOBAL="$tmp/gitconfig" GIT_CONFIG_NOSYSTEM=1
-: >"$GIT_CONFIG_GLOBAL"
+printf '[user]\n\tuseConfigOnly = true\n' >"$GIT_CONFIG_GLOBAL"
 unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL GIT_DIR GIT_WORK_TREE
 author=(-c user.name=Test -c user.email=test@example.com)
 bot='github-actions[bot]'
@@ -191,7 +193,7 @@ skips_a_release_commit() {
 
 skips_a_tagged_head() {
   new_repo tagged
-  git -C "$work" tag -a build-7 -m 'build 7'
+  git -C "$work" "${author[@]}" tag -a build-7 -m 'build 7'
   git -C "$work" tag acme-tool--v1.4.0
   tag_release
   expect_eq "$status" 0 "exit status"
@@ -205,7 +207,7 @@ skips_a_tag_taken_only_on_origin() {
   commit_change 'feat: side'
   local side
   side=$(git -C "$work" rev-parse HEAD)
-  git -C "$work" tag -a acme-tool--v1.4.0 -m 'acme-tool 1.4.0'
+  git -C "$work" "${author[@]}" tag -a acme-tool--v1.4.0 -m 'acme-tool 1.4.0'
   git -C "$work" push -q origin acme-tool--v1.4.0
   git -C "$work" tag -d acme-tool--v1.4.0 >/dev/null
   git -C "$work" checkout -q main
