@@ -1,6 +1,6 @@
 ---
 name: myprlinks-verify
-description: Drives a real Claude Code session with this repo's copy of my-pr-links loaded, the way a user does, through tmux, and saves a screen capture per scenario with a pass or fail result. Use after a behaviour change, before a release, or when asked to prove the band works.
+description: Drives a real Claude Code session with this repo's copy of my-pr-links loaded, the way a user does, through tmux, and saves a screen capture per scenario with a pass or fail result. Use after a behaviour change, before its merge (every merge is a release), or when asked to prove the band works.
 ---
 
 # myprlinks-verify

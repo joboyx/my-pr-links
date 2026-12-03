@@ -16,8 +16,13 @@ The plugin lives at the repo root. User docs are in `README.md`.
 | `hooks/fixtures.ts`               | Test data in the shape of `gh` and `glab api` JSON output                                           |
 | `hooks/*.test.ts`                 | Unit tests                                                                                          |
 | `types/index.d.ts`                | Types of the plugin's own state (`PluginState`)                                                     |
-| `.agents/skills/`                 | Repo skills `myprlinks-verify` and `release` (`.claude/skills` links here)                          |
-| `scripts/check.sh`                | The gate: unit tests, manifest check and plugin directory check                                     |
+| `.agents/skills/`                 | Repo skill `myprlinks-verify` (`.claude/skills` links here)                                         |
+| `scripts/check.sh`                | The gate: release chain tests, unit tests, manifest check and plugin directory check                |
+| `scripts/tag-release.sh`          | Release script that CI runs: next free version, `chore(release)` commit, tag, atomic push           |
+| `scripts/release.test.sh`         | Tests of the tag script (temp bare origin) and guards on the workflow files                         |
+| `.github/workflows/ci.yml`        | CI on every PR and `main` push: `check` (the gate), then `release-gate` and `release` on `main`     |
+| `.github/workflows/release.yml`   | Called by `ci.yml` only (`workflow_call`): tag, check, push, publish the GitHub Release             |
+| `.github/actions/setup-claude/`   | Installs the latest Claude Code CLI for the gate in CI                                              |
 
 Claude Code writes `.claude-plugin/types/` beside the mod when it loads the mod from this folder, and writes it again after a Claude Code update. The folder's own `.gitignore` keeps it out of git. The first line of `claude-code/index.d.ts` names the Claude Code version that wrote it. A fresh clone gets the folder on the first load, such as `claude --plugin-dir .`. Do not edit it.
 
@@ -27,14 +32,22 @@ Run from the repo root.
 
 | Task                         | Command                                           |
 | ---------------------------- | ------------------------------------------------- |
-| Full gate (all three checks) | `bash scripts/check.sh`                           |
+| Full gate (all four checks)  | `bash scripts/check.sh`                           |
+| Release chain tests          | `bash scripts/release.test.sh`                    |
 | Unit tests                   | `claude plugin test .`                            |
 | Manifest and layout check    | `claude plugin validate . --strict`               |
 | Plugin directory check       | `claude plugin validate . --profile directory`    |
 | Load this copy for a session | `claude --plugin-dir .`                           |
-| Tag a release                | `claude plugin tag .` (tag `my-pr-links--vX.Y.Z`) |
 
 After a code change in a running session, run `/reload-plugins`, or restart `claude`.
+
+## Release
+
+A merge to `main` is a release; nobody tags or publishes by hand. When the `check` job passes on a `main` push and that commit is still the tip of `main`, CI runs `scripts/tag-release.sh`: it bumps the patch of `version` in `.claude-plugin/plugin.json` past every taken tag, commits `chore(release): vX.Y.Z` as `github-actions[bot]`, makes the annotated tag `my-pr-links--vX.Y.Z` (the `claude plugin tag` format), pushes `main` and the tag in one atomic push, and publishes the GitHub Release with the commit list since the previous tag.
+
+- For new behaviour with the old kept, raise the minor version in `plugin.json` in the pull request; for a removed or changed command, env var or behaviour, raise the major. CI releases that version when its tag is free.
+- `main` has no ruleset, so the release job pushes with `GITHUB_TOKEN`. A push made with `GITHUB_TOKEN` starts no workflow, so the release commit does not release again.
+- Never add a push or tag trigger to `release.yml`, and keep every check job in the `needs` of `release-gate`: `scripts/release.test.sh` fails otherwise.
 
 ## Group keys
 
@@ -82,9 +95,9 @@ A change is done when:
 - `bash scripts/check.sh` passes.
 - New pure logic in `hooks/prs.ts` has unit tests.
 - A behaviour change passes the repo skill `myprlinks-verify`.
-- The pull request into `main` is merged with a merge commit.
+- CI is green on the pull request.
+- The pull request into `main` is merged with a merge commit. The merge is the release: the `release` job of that `main` run publishes `my-pr-links--vX.Y.Z`; nobody tags by hand.
 
 ## Skills
 
-- `myprlinks-verify` (`.agents/skills/myprlinks-verify/SKILL.md`): drive a real session with this copy loaded and capture proof per scenario. Run it after a behaviour change.
-- `release` (`.agents/skills/release/SKILL.md`): bump the version, test, verify, commit, tag, push on the owner's yes.
+- `myprlinks-verify` (`.agents/skills/myprlinks-verify/SKILL.md`): drive a real session with this copy loaded and capture proof per scenario. Run it after a behaviour change, before the merge.

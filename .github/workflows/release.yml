@@ -1,0 +1,110 @@
+# Release one green main commit: a chore(release) commit when the version must
+# move, a `my-pr-links--vX.Y.Z` tag and a published GitHub Release.
+#
+# Only the `release` job of ci.yml calls this workflow, after every check
+# passed on that main commit and while it is still the tip of main. Do not add
+# a push or tag trigger here.
+#
+# Why a called workflow and no tag-trigger workflow: this job pushes with
+# GITHUB_TOKEN, and a push or a tag made with GITHUB_TOKEN starts no other
+# workflow. So a workflow on `push: tags` would never run, and the
+# chore(release) commit on main does not start ci.yml again (no release loop).
+#
+# Order: tag-release.sh makes the commit and the tag only in this checkout
+# (--no-push). The gate runs again on the release commit. The push of main and
+# the tag comes only after that, so a failed check leaves no tag and no commit
+# on GitHub. The push is atomic: when main moved after the release gate, the
+# push is refused and nothing lands.
+#
+# main has no branch protection or ruleset, so a GITHUB_TOKEN push to main
+# works and no deploy key is needed.
+#
+# The plugin ships as its source: users install it from the marketplace in
+# this repo, so the release has no build assets. The release notes list the
+# commits since the previous tag.
+name: release
+
+on:
+  workflow_call:
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      # Full history and tags: tag-release.sh picks the next free version and
+      # the release notes read the log since the previous tag. The persisted
+      # GITHUB_TOKEN credentials make the later git push work.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+      - uses: ./.github/actions/setup-claude
+
+      # Prints only the version on stdout, nothing when there is nothing to
+      # release. Makes the commit and the tag locally as github-actions[bot].
+      - id: tag
+        name: Tag the release locally
+        run: |
+          set -euo pipefail
+          version=$(bash scripts/tag-release.sh --no-push)
+          if [[ -z "$version" ]]; then
+            echo "skip: nothing to release"
+          fi
+          echo "version=${version}" >>"$GITHUB_OUTPUT"
+          echo "tag=my-pr-links--v${version}" >>"$GITHUB_OUTPUT"
+
+      - name: Check the release commit
+        if: steps.tag.outputs.version != ''
+        run: bash scripts/check.sh
+
+      - name: Write the release notes
+        if: steps.tag.outputs.version != ''
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          NOTES: ${{ runner.temp }}/release-notes.md
+        run: |
+          set -euo pipefail
+          # awk (not grep or head) reads all its input and always exits 0, so
+          # no SIGPIPE or no-match status fails the pipeline.
+          if prev=$(git describe --tags --abbrev=0 --match 'my-pr-links--v*' "${TAG}^" 2>/dev/null); then
+            echo "notes: ${prev}..${TAG}"
+            git log --no-merges --pretty='- %s' "${prev}..${TAG}" \
+              | awk '!/^- chore\(release\):/' >"$NOTES"
+          else
+            echo "notes: first release, at most 50 lines"
+            git log --no-merges --pretty='- %s' "${TAG}" \
+              | awk '!/^- chore\(release\):/' | awk 'NR <= 50' >"$NOTES"
+          fi
+          cat "$NOTES"
+
+      - name: Push main and the tag
+        if: steps.tag.outputs.version != ''
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: git push --atomic origin HEAD:main "$TAG"
+
+      # --verify-tag: fail instead of letting gh make a new tag when the tag
+      # is not on GitHub.
+      # If this step fails after the push, recover from a checkout of that tag:
+      # gh release create <tag> --verify-tag --title "my-pr-links X.Y.Z"
+      #   --notes-file <notes file>.
+      # A re-run of this job cannot: it would pick the next version, and origin
+      # refuses its push of main.
+      - name: Publish the GitHub Release
+        if: steps.tag.outputs.version != ''
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          VERSION: ${{ steps.tag.outputs.version }}
+          NOTES: ${{ runner.temp }}/release-notes.md
+        run: |
+          gh release create "$TAG" --verify-tag --latest \
+            --title "my-pr-links ${VERSION}" --notes-file "$NOTES"
