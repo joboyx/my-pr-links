@@ -1290,7 +1290,14 @@ function prUrlsInResponse(text: string): string[] {
   return prUrlsIn(text);
 }
 
-const CLI_CHANGE = /\b(glab\s+mr\s+(?:create|update)|gh\s+pr\s+(?:create|edit))\b/;
+const CLI_CHANGE = /\b(glab\s+mr\s+(?:create|update)|gh\s+pr\s+create)\b/;
+// The `gh pr` subcommands that change an existing PR.
+const GH_PR_UPDATE_VERBS = ['ready', 'merge', 'close', 'reopen', 'review', 'comment', 'edit'];
+const GH_PR_UPDATE = new RegExp(`\\bgh\\s+pr\\s+(?:${GH_PR_UPDATE_VERBS.join('|')})\\b`);
+// The GraphQL error gh prints when the PR or repo of `gh pr <verb>` does not exist.
+const GH_NOT_FOUND = /^GraphQL: Could not resolve to a (?:PullRequest|Repository)\b/m;
+// One shell word: unquoted runs and quoted strings, glued.
+const SHELL_WORD = /(?:[^\s"']+|"[^"]*"|'[^']*')+/g;
 const API_POST = /(?:^|\s)(?:-X\s*|--method[=\s]+)[Pp][Oo][Ss][Tt]\b/;
 // The collection endpoint only: a POST to `merge_requests/:iid/notes` creates no PR.
 const GITLAB_API_CREATE = /\bglab\s+api\b.*\bmerge_requests(?![\w/])/;
@@ -1310,15 +1317,17 @@ const COMMAND_STEPS = /&&|\|\||[;|\n]/;
 
 /**
  * How a shell command creates or updates a pull request: `cli` for
- * `glab mr create`, `glab mr update`, `gh pr create` or `gh pr edit`; `api`
- * for a POST to the GitLab or GitHub API create endpoint, `apiUpdate` for a
- * PUT or PATCH to the endpoint of one existing merge request or pull request
- * (not its `/notes` or `/merge`), each in one of its `&&`, `||`, `;` or `|`
- * steps, else `undefined`.
+ * `glab mr create`, `glab mr update` or `gh pr create`; `cliUpdate` for
+ * `gh pr ready|merge|close|reopen|review|comment|edit`; `api` for a POST to
+ * the GitLab or GitHub API create endpoint, `apiUpdate` for a PUT or PATCH to
+ * the endpoint of one existing merge request or pull request (not its
+ * `/notes` or `/merge`), each in one of its `&&`, `||`, `;` or `|` steps,
+ * else `undefined`.
  */
-function changeKindOf(command: string): 'cli' | 'api' | 'apiUpdate' | undefined {
+function changeKindOf(command: string): 'cli' | 'cliUpdate' | 'api' | 'apiUpdate' | undefined {
   if (CLI_CHANGE.test(command)) return 'cli';
   const steps = command.split(COMMAND_STEPS);
+  if (steps.some((step) => GH_PR_UPDATE.test(step))) return 'cliUpdate';
   const isApi = steps.some(
     (step) => API_POST.test(step) && (GITLAB_API_CREATE.test(step) || GITHUB_API_CREATE.test(step)),
   );
@@ -1362,26 +1371,86 @@ function updateUrlOf(step: string): string | undefined {
 }
 
 /**
+ * The PR URL one `gh pr <verb>` step names in its literal arguments: the
+ * first argument after the verb that is a github.com PR URL, or a number
+ * (`12`, quoted `'#12'`) with a literal `-R`, `--repo` or `--repo=` of
+ * `[github.com/]owner/repo`. `undefined` for a branch selector, no selector,
+ * no repo, another host or a shell variable. An unquoted `#` starts a shell
+ * comment and ends the step.
+ */
+function stateUrlOf(step: string): string | undefined {
+  const words: string[] = [];
+  for (const [raw] of step.matchAll(SHELL_WORD)) {
+    if (raw.startsWith('#')) break;
+    words.push(raw.replace(/"([^"]*)"|'([^']*)'/g, '$1$2'));
+  }
+  const at = words.findIndex(
+    (word, i) =>
+      word === 'gh' && words[i + 1] === 'pr' && GH_PR_UPDATE_VERBS.includes(words[i + 2] ?? ''),
+  );
+  if (at < 0) return undefined;
+  const prUrl = new RegExp(`^${GITHUB_PR_URL.source}`);
+  let link: string | undefined;
+  let number: string | undefined;
+  let repo: string | undefined;
+  for (let i = at + 3; i < words.length; i++) {
+    const word = words[i] ?? '';
+    if (word === '-R' || word === '--repo') repo = words[++i];
+    else if (word.startsWith('--repo=')) repo = word.slice('--repo='.length);
+    else if (link === undefined && number === undefined) {
+      // The selector is the first PR URL or number; flag values such as a body text never match.
+      link = prUrl.exec(word)?.[0];
+      number = /^#?(\d+)$/.exec(word)?.[1];
+    }
+  }
+  if (link !== undefined) return parsePrUrl(link)?.url;
+  const ownerRepo = /^(?:github\.com\/)?([\w.-]+\/[\w.-]+)$/.exec(repo ?? '')?.[1];
+  if (number === undefined || ownerRepo === undefined) return undefined;
+  return parsePrUrl(`https://github.com/${ownerRepo}/pull/${number}`)?.url;
+}
+
+/**
+ * The PR URLs that the `&&`, `||`, `;` or `|` steps of a command name, as
+ * `urlOf` reads each step, once each in order; `undefined` when no step names
+ * one.
+ */
+function derivedUrls(
+  command: string,
+  urlOf: (step: string) => string | undefined,
+): string[] | undefined {
+  const derived = command
+    .split(COMMAND_STEPS)
+    .map(urlOf)
+    .filter((url): url is string => url !== undefined);
+  return derived.length > 0 ? [...new Set(derived)] : undefined;
+}
+
+/**
  * The pull request URLs one tool call created or updated,
  * read from its result text. A Bash `glab mr create|update` or
- * `gh pr create|edit` yields the URLs its output prints; an API POST, or a
+ * `gh pr create` yields the URLs its output prints; an API POST, or a
  * tool named like `create_merge_request` / `update_pull_request` (MCP),
  * yields the response's `web_url` / `html_url`. An API PUT or PATCH of one
  * existing merge request or pull request yields the URL(s) its literal path
- * names, once each in order, else the response's URL like a POST. Any other
- * call, such as `glab mr view` or a `git push` hint, tracks none.
+ * names, once each in order, else the response's URL like a POST. A
+ * `gh pr ready|merge|close|reopen|review|comment|edit` yields the URL(s) its
+ * literal selector and `-R` repo name, once each in order, else the PR URLs
+ * its output prints; none when gh reports that the PR or repo does not
+ * exist. Any other call, such as `glab mr view`, `gh pr view` or a
+ * `git push` hint, tracks none.
  */
 export function trackedUrls(toolName: string, input: object, resultText: string): string[] {
   const command = 'command' in input && typeof input.command === 'string' ? input.command : '';
   const kind = toolName === 'Bash' ? changeKindOf(command) : MCP_CHANGE.test(toolName) && 'api';
+  if (kind === 'cliUpdate') {
+    // A PR that does not exist changed nothing: do not track the URL its arguments name.
+    if (GH_NOT_FOUND.test(resultText)) return [];
+    return derivedUrls(command, stateUrlOf) ?? prUrlsIn(resultText);
+  }
   if (kind === 'apiUpdate') {
     // A failed call changed nothing: do not track the URL its command path names.
     if (HTTP_ERROR.test(resultText)) return [];
-    const derived = command
-      .split(COMMAND_STEPS)
-      .map(updateUrlOf)
-      .filter((url): url is string => url !== undefined);
-    return derived.length > 0 ? [...new Set(derived)] : prUrlsInResponse(resultText);
+    return derivedUrls(command, updateUrlOf) ?? prUrlsInResponse(resultText);
   }
   if (kind === 'cli') return prUrlsIn(resultText);
   if (kind === 'api') return prUrlsInResponse(resultText);

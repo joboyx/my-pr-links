@@ -219,7 +219,7 @@ The mod runs these commands as you, with no shell:
 
 ### How do I see my pull requests inside Claude Code?
 
-Install the mod and log in `gh` or `glab`. The band then lists the PRs that the session and its subagents create or update with `gh pr create` or `gh pr edit`, `glab mr create` or `glab mr update`, the matching `gh api` or `glab api` calls, or an MCP tool that creates or updates a PR. To add any other PR, run `/my-pr-links add <url>`.
+Install the mod and log in `gh` or `glab`. The band then lists the PRs that the session and its subagents create or update with `gh pr create` or `gh pr edit`, `gh pr ready`, `merge`, `close`, `reopen`, `review` or `comment` with a PR URL or a number and `-R owner/repo`, `glab mr create` or `glab mr update`, the matching `gh api` or `glab api` calls, or an MCP tool that creates or updates a PR. To add any other PR, run `/my-pr-links add <url>`.
 
 ### Does it work with self-hosted GitLab and GitHub Enterprise?
 
