@@ -1,0 +1,69 @@
+# Checks for every pull request and every push to main, then the release of a
+# green main commit.
+#
+# `check` runs the repo gate, scripts/check.sh: the release script tests, the
+# plugin unit tests and both manifest checks. `release-gate` needs every check
+# job and runs only on a push to main. `release` calls release.yml, which
+# tags, checks the release commit, pushes and publishes.
+#
+# scripts/release.test.sh fails when a check job is missing from the needs of
+# release-gate, or when release.yml gets a trigger of its own.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# One run per ref. A new push to a pull request cancels its older run. Runs
+# on main are never cancelled in progress: a run that is part way through a
+# release must finish.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-claude
+      - run: bash scripts/check.sh
+
+  # Release a main push only after every check passed, and only while that
+  # commit is still the tip of main. When a newer merge landed during the
+  # checks, this run skips the release and the newer merge's run releases when
+  # its checks pass.
+  release-gate:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [check]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      current: ${{ steps.tip.outputs.current }}
+    steps:
+      - id: tip
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tip=$(gh api "repos/${{ github.repository }}/git/ref/heads/main" --jq .object.sha)
+          if [[ "$tip" == "$GITHUB_SHA" ]]; then
+            echo "current=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "skip: main moved from $GITHUB_SHA to $tip; the newer run releases"
+            echo "current=false" >>"$GITHUB_OUTPUT"
+          fi
+
+  # The called workflow's job asks for contents: write, so this caller job
+  # must grant it: a called job can never get more than its caller job has.
+  release:
+    needs: release-gate
+    if: needs.release-gate.outputs.current == 'true'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release.yml

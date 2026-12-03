@@ -1,0 +1,17 @@
+# Install the Claude Code CLI for scripts/check.sh. The checks need no login:
+# `claude plugin test` and `claude plugin validate` run offline.
+#
+# The latest release is installed on purpose: users run the current Claude
+# Code, and the test runner and the mod API both come from the installed CLI.
+# A mod API change that breaks the plugin then fails CI at once.
+name: setup-claude
+description: Install the latest Claude Code CLI and put it on PATH.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        set -euo pipefail
+        curl -fsSL https://claude.ai/install.sh | bash
+        echo "$HOME/.local/bin" >>"$GITHUB_PATH"
+        "$HOME/.local/bin/claude" --version
