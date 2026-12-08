@@ -89,8 +89,9 @@ type Answer = { exitCode?: number; stdout?: string; stderr?: string } | 'missing
  * kernel when unset); `missing` lists the binaries that cannot start;
  * `tools` answers other binaries by name; `env` is the environment the
  * plugin reads; `mrs` adds shop-api MRs, answered by iid; `lists` answers
- * chain lookups: a `glab api` path such as `<SHOP_API>?source_branch=…`, or
- * `gh pr list` by `<-R value> <--head|--base> <branch>`.
+ * chain lookups and create lookups: a `glab api` path such as
+ * `<SHOP_API>?source_branch=…`, `gh pr list` by
+ * `<-R value> <--head|--base> <branch>`, or `glab mr list` by its arguments.
  */
 type Hosts = {
   lists?: Record<string, unknown>;
@@ -109,9 +110,9 @@ type Hosts = {
 
 /**
  * One command the plugin ran, with the variables it set over the host's
- * environment and its timeout.
+ * environment, its timeout and its working directory.
  */
-type Run = { argv: string[]; env?: Record<string, string>; timeoutMs?: number };
+type Run = { argv: string[]; env?: Record<string, string>; timeoutMs?: number; cwd?: string };
 
 /**
  * The fake token `gh auth token --user <login>` prints for a login.
@@ -144,7 +145,11 @@ function answerOf(argv: readonly string[], hosts: Hosts, env?: Record<string, st
   const own = tool ? hosts.tools?.[tool] : undefined;
   if (own) return own;
   const listKey =
-    tool === 'gh' && sub === 'pr' && path === 'list' ? argv.slice(4, 7).join(' ') : path;
+    tool === 'gh' && sub === 'pr' && path === 'list'
+      ? argv.slice(4, 7).join(' ')
+      : tool === 'glab' && sub === 'mr' && path === 'list'
+        ? argv.slice(3).join(' ')
+        : path;
   const list = tool === 'glab' || tool === 'gh' ? hosts.lists?.[listKey] : undefined;
   if (list) return ok(list);
   if (tool === TITLE_CMD) return hosts.title ?? { stdout: 'Checkout retries\nsecond line\n' };
@@ -221,7 +226,12 @@ function hostsFor(on: On, hosts: Hosts = {}): { ran: string[][]; runs: Run[]; cl
   });
   on('process.run', async ($, e) => {
     ran.push([...e.argv]);
-    runs.push({ argv: [...e.argv], env: e.init?.env, timeoutMs: e.init?.timeoutMs });
+    runs.push({
+      argv: [...e.argv],
+      env: e.init?.env,
+      timeoutMs: e.init?.timeoutMs,
+      cwd: e.init?.cwd,
+    });
     const answer = answerOf(e.argv, hosts, e.init?.env);
     if (answer === 'missing') throw new Error(`${e.argv[0]}: not found`);
     if (answer === 'slow' || answer === 'stays') {
@@ -241,13 +251,18 @@ function hostsFor(on: On, hosts: Hosts = {}): { ran: string[][]; runs: Run[]; cl
   return { ran, runs, clock };
 }
 
+// The directory `$.session.cwd()` answers inside a tool call.
+const SESSION_CWD = '/work/session';
+
 /**
  * Answers every tool call as the shell would: each session command with
  * its result text, `gh pr create` with the PR URL, anything else with no
- * output. Returns the agent id each call ran under.
+ * output; and `$.session.cwd()` with `SESSION_CWD`. Returns the agent id
+ * each call ran under.
  */
 function toolsFor(on: On): { agents: (string | undefined)[] } {
   const agents: (string | undefined)[] = [];
+  on('session.cwd', () => ({ value: SESSION_CWD }));
   on('tool.call', ($, e) => {
     agents.push(e.agentId);
     const command = e.tool === 'Bash' ? e.command : '';
@@ -417,6 +432,145 @@ test('session start backfills PRs from the main transcript and a subagent', asyn
   expect((await ui.findAll({ type: 'Text', text: /just now/ })).length).toBe(1);
   expect((await ui.find({ key: 'group-ticket-SHOP-214' }))?.text).toMatch(/just now/);
   expect((await ui.find({ key: 'group-other-other' }))?.text).toMatch(/\[#88\]/);
+});
+
+// A `gh pr create` whose PR URL `| tail -2` cut off, after a cd and a push.
+const CUT_GH_CREATE =
+  'cd /work/docs && git push -u origin HEAD 2>&1 | tail -2; gh pr create -R octo-org/docs --head docs-build --fill 2>&1 | tail -2';
+
+test('a gh pr create whose output lost the URL tracks the open PR of its repo and head', async ($, on) => {
+  const { runs, clock } = hostsFor(on, { lists: { 'octo-org/docs --head docs-build': [{ url: PR_88 }] } });
+  toolsFor(on);
+
+  await $.tool.call({ tool: 'Bash', command: CUT_GH_CREATE });
+  await clock.settle();
+
+  expect(runs).toContainEqual({
+    argv: ['gh', 'pr', 'list', '-R', 'octo-org/docs', '--head', 'docs-build', '--state', 'open', '--json', 'url', '--limit', '1'],
+    env: undefined,
+    timeoutMs: RUN_TIMEOUT_MS,
+    cwd: '/work/docs',
+  });
+  expect(runs.some((r) => r.argv[0] === 'git')).toBe(false);
+  const ui = await $.ui.mount({ plugin: 'my-pr-links', surface: 'terminal', ...BAND });
+  expect(await ui.find({ text: /\[#88\]/ })).toBeDefined();
+});
+
+test('session start looks up a glab mr create with no URL from its cd checkout only when it names its branch', async ($, on) => {
+  const named = 'cd /work/shop-api && glab mr create -s feature/SHOP-214-backoff --fill --yes > /dev/null';
+  // No branch flag: the checkout may be on another branch by now, with an open MR the session did not create.
+  const unnamed = 'cd /work/web && glab mr create --fill --yes > /dev/null';
+  const { runs, clock } = hostsFor(on, {
+    tools: { git: { stdout: 'feature/SHOP-214-jitter\n' } },
+    lists: {
+      '--source-branch feature/SHOP-214-backoff --output json': [GITLAB_MR_42],
+      '--source-branch feature/SHOP-214-jitter --output json': [GITLAB_MR_43],
+    },
+  });
+  sessionFor(on, { main: [toolMessage('Bash', { command: unnamed }, ''), toolMessage('Bash', { command: named }, '')] });
+
+  await $.session.start(START);
+  await clock.settle();
+
+  expect(runs.some((r) => r.argv[0] === 'git')).toBe(false);
+  const lists = runs.filter((r) => r.argv[2] === 'list');
+  expect(lists).toHaveLength(1);
+  expect(lists[0]).toMatchObject({
+    argv: ['glab', 'mr', 'list', '--source-branch', 'feature/SHOP-214-backoff', '--output', 'json'],
+    cwd: '/work/shop-api',
+  });
+  const ui = await $.ui.mount({ plugin: 'my-pr-links', surface: 'terminal', ...BAND });
+  expect(await ui.find({ text: /\[!42\]/ })).toBeDefined();
+  expect(await ui.find({ text: /\[!43\]/ })).toBeUndefined();
+});
+
+test('a create lookup that fails or finds no open PR tracks nothing and shows no error', async ($, on) => {
+  const { runs, clock } = hostsFor(on, { lists: { 'octo-org/docs --head other': [] } });
+  toolsFor(on);
+
+  // No list answer: every account's gh pr list fails.
+  await $.tool.call({ tool: 'Bash', command: CUT_GH_CREATE });
+  // An empty list, with no cd: the lookup runs in the tool call's directory.
+  const other = 'git push -u origin HEAD && gh pr create -R octo-org/docs --head other --fill | tail -2';
+  await $.tool.call({ tool: 'Bash', command: other });
+  await clock.settle();
+
+  // The lookups run in the background, so their order is not fixed.
+  const lists = runs.filter((r) => r.argv[2] === 'list').map((r) => `${r.argv[6]} in ${r.cwd}`);
+  expect(lists.sort()).toEqual([
+    'docs-build in /work/docs',
+    'docs-build in /work/docs',
+    `other in ${SESSION_CWD}`,
+  ]);
+  const out = await $.command.run({ command: 'my-pr-links', args: 'refresh', ...COMPOSER });
+  expect(out.text).toBe('No pull requests created or updated in this session yet.');
+});
+
+test('a create from a default branch looks up and tracks nothing', async ($, on) => {
+  const { runs, clock } = hostsFor(on, {
+    tools: { git: { stdout: 'develop\n' } },
+    // A fork PR from main and a develop → main release PR are open.
+    lists: {
+      'octo-org/docs --head main': [{ url: PR_88 }],
+      '--head develop --state': [{ url: PR_88 }],
+    },
+  });
+  toolsFor(on);
+
+  // `main` from the flag, `develop` from the checkout.
+  const fromMain = 'git push -u origin HEAD && gh pr create -R octo-org/docs --head main --fill 2>&1 | tail -2';
+  await $.tool.call({ tool: 'Bash', command: fromMain });
+  await $.tool.call({ tool: 'Bash', command: 'cd /work/docs && gh pr create --fill > /dev/null' });
+  await clock.settle();
+
+  expect(runs.find((r) => r.argv[0] === 'git')).toMatchObject({ cwd: '/work/docs' });
+  expect(runs.some((r) => r.argv[2] === 'list')).toBe(false);
+  const out = await $.command.run({ command: 'my-pr-links', args: 'refresh', ...COMPOSER });
+  expect(out.text).toBe('No pull requests created or updated in this session yet.');
+});
+
+test('a create after a relative cd looks up in that path under the directory the call started in', async ($, on) => {
+  const { runs, clock } = hostsFor(on, { lists: { 'octo-org/docs --head docs-build': [{ url: PR_88 }] } });
+  // The session's directory after the call differs from the one it started in.
+  let cwd = SESSION_CWD;
+  on('session.cwd', () => ({ value: cwd }));
+  on('tool.call', () => {
+    cwd = '/work/elsewhere';
+    return { result: { stdout: '', stderr: '', interrupted: false }, text: '' };
+  });
+
+  const command = 'cd docs && gh pr create -R octo-org/docs --head docs-build --fill 2>&1 | tail -2';
+  await $.tool.call({ tool: 'Bash', command });
+  await clock.settle();
+
+  expect(runs.find((r) => r.argv[2] === 'list')).toMatchObject({ cwd: `${SESSION_CWD}/docs` });
+  const ui = await $.ui.mount({ plugin: 'my-pr-links', surface: 'terminal', ...BAND });
+  expect(await ui.find({ text: /\[#88\]/ })).toBeDefined();
+});
+
+test('session start does not wait on the lookup of a create with no URL', async ($, on) => {
+  const cut = 'glab mr create -R acme/shop-api -s feature/SHOP-214-backoff --fill --yes > /dev/null';
+  // Every glab call runs until its 30 s timeout.
+  const { runs, clock } = hostsFor(on, { glab: 'stays' });
+  sessionFor(on, {
+    main: [
+      toolMessage('Bash', { command: cut }, ''),
+      toolMessage('Bash', { command: 'gh pr create --fill' }, `${PR_88}\n`),
+    ],
+  });
+
+  let isStarted = false;
+  const started = $.session.start(START).then(() => {
+    isStarted = true;
+  });
+  await clock.settle();
+
+  expect(isStarted).toBe(true);
+  expect(runs.some((r) => r.argv.slice(0, 3).join(' ') === 'glab mr list')).toBe(true);
+  const ui = await $.ui.mount({ plugin: 'my-pr-links', surface: 'terminal', ...BAND });
+  expect(await ui.find({ text: /\[#88\]/ })).toBeDefined();
+  await clock.advance(RUN_TIMEOUT_MS);
+  await started;
 });
 
 test('with nothing created the band is not drawn and nothing is fetched', async ($, on) => {
@@ -1154,6 +1308,7 @@ test('a PR created while a fetch runs gets one more fetch', async ($, on) => {
 
 test('a self-hosted GitLab MR is fetched with --hostname', async ($, on) => {
   const { ran, clock } = hostsFor(on);
+  on('session.cwd', () => ({ value: SESSION_CWD }));
   on('tool.call', () => {
     const text = 'https://gitlab.example.com/acme/web/-/merge_requests/7\n';
     return { result: { stdout: text, stderr: '', interrupted: false }, text };

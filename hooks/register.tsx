@@ -14,6 +14,7 @@ import {
   buildGroups,
   changesOf,
   CI_TEXT,
+  createLookupOf,
   trackedUrls,
   fromGithub,
   fromGitlab,
@@ -23,6 +24,8 @@ import {
   hoverScopeOf,
   isFinished,
   isReadyUnapproved,
+  isWorkBranch,
+  listedPrUrlOf,
   listText,
   LOOK,
   memoLookup,
@@ -31,10 +34,12 @@ import {
   outcomeOf,
   parsePrUrl,
   rowMarkOf,
+  runDirOf,
   stackMembersOf,
 } from './prs';
 import type {
   Announced,
+  CreateLookup,
   GithubPrListItem,
   GithubPrView,
   GitlabMrApprovals,
@@ -216,8 +221,17 @@ function mapped(tool: string, link: PrLink, map: () => Pr): PrResult {
  * the active account alone.
  */
 async function githubAuthOf($: EngineInterface, urls: readonly string[]): Promise<GithubAuth> {
+  if (!urls.some((url) => parsePrUrl(url)?.provider === 'github'))
+    return { logins: [], tokens: new Map() };
+  return githubAccounts($);
+}
+
+/**
+ * The github.com accounts `gh` is logged in to with a working token (see
+ * `githubAuthOf`); no logins when `gh auth status` fails or `gh` is missing.
+ */
+async function githubAccounts($: EngineInterface): Promise<GithubAuth> {
   const none: GithubAuth = { logins: [], tokens: new Map() };
-  if (!urls.some((url) => parsePrUrl(url)?.provider === 'github')) return none;
   const found = await jsonCall($, [
     'gh',
     'auth',
@@ -290,29 +304,35 @@ async function githubRunAs(
 }
 
 /**
- * Runs one `gh` JSON call about a repo of `link`'s owner as each candidate
- * account in turn until one succeeds. When every account fails, the first
- * attempt's error line; with no account to try, one plain call as the active
- * account; `undefined` when `gh` cannot start.
+ * Runs one `gh` JSON call about a repo of `owner` (empty when unknown) as
+ * each candidate account in turn until one succeeds, each with `init` (its
+ * working directory). When every account fails, the first attempt's error
+ * line; with no account to try, one plain call as the active account;
+ * `undefined` when `gh` cannot start.
  */
 async function githubJson(
   $: EngineInterface,
-  link: PrLink,
+  owner: string,
   auth: GithubAuth,
   argv: string[],
+  init: ProcessRunInit = {},
 ): Promise<JsonResult | undefined> {
-  const owner = link.projectPath.split('/')[0] ?? '';
   let firstError: string | undefined;
   for (const login of githubCandidatesOf(auth, owner)) {
-    const init = await githubRunAs($, auth, login);
-    if (!init) continue;
-    const found = await jsonCall($, argv, init);
+    const runAs = await githubRunAs($, auth, login);
+    if (!runAs) continue;
+    const found = await jsonCall($, argv, { ...init, ...runAs });
     if (!found || 'value' in found) return found;
     firstError ??= found.error;
   }
   if (firstError) return { error: firstError };
-  return jsonCall($, argv);
+  return jsonCall($, argv, init);
 }
+
+/**
+ * The owner part of a PR link's repo, for `githubJson`.
+ */
+const ownerOf = (link: PrLink) => link.projectPath.split('/')[0] ?? '';
 
 /**
  * Fetches one GitHub pull request with its checks and review decision, as
@@ -320,7 +340,7 @@ async function githubJson(
  */
 async function fetchGithub($: EngineInterface, link: PrLink, auth: GithubAuth): Promise<PrResult> {
   const argv = ['gh', 'pr', 'view', link.url, '--json', GITHUB_VIEW_FIELDS];
-  const found = await githubJson($, link, auth, argv);
+  const found = await githubJson($, ownerOf(link), auth, argv);
   if (!found) return {};
   if ('error' in found) return { error: found.error };
   return mapped('gh', link, () => fromGithub(found.value as GithubPrView));
@@ -337,7 +357,7 @@ function githubLookup(
   auth: GithubAuth,
 ): StackLookup<GithubPrListItem> {
   return async ({ by, branch }) => {
-    const found = await githubJson($, link, auth, [
+    const found = await githubJson($, ownerOf(link), auth, [
       'gh',
       'pr',
       'list',
@@ -614,35 +634,117 @@ async function track($: EngineInterface, urls: string[]): Promise<boolean> {
 }
 
 /**
- * The PR URLs that the tool uses of a transcript created or updated. Also
- * the PR URLs of each agent that an Agent tool use started there, nested
- * agents included. `seen` holds the agent ids already read. An agent that
- * the session cannot read is skipped.
+ * The current branch of the git checkout `init.cwd` names; `undefined` when
+ * git fails or HEAD is detached.
+ */
+async function currentBranchOf($: EngineInterface, init: ProcessRunInit): Promise<string | undefined> {
+  try {
+    const out = await $.process.run(['git', 'branch', '--show-current'], init);
+    const branch = out.stdout.trim();
+    return out.exitCode === 0 && branch ? branch : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The URL of the open PR a create without a printed URL made (see
+ * `createLookupOf`), looked up in `target.repo` by source branch:
+ * `gh pr list --head <branch> --state open` (as each account in turn) or
+ * `glab mr list --source-branch <branch>`. The calls run in `target.dir`
+ * joined to `cwd`, the directory the create call started in (`runDirOf`),
+ * so a missing repo or branch comes from that checkout.
+ * `undefined` when a call fails, no open PR matches, or the branch is a
+ * default branch such as `main` (its open PRs are not the session's); no
+ * error line.
+ */
+async function lookupCreated(
+  $: EngineInterface,
+  target: CreateLookup,
+  cwd?: string,
+): Promise<string | undefined> {
+  const dir = runDirOf(cwd, target.dir);
+  const init: ProcessRunInit = dir ? { cwd: dir } : {};
+  const branch = target.branch ?? (await currentBranchOf($, init));
+  if (!branch || !isWorkBranch(branch)) return undefined;
+  const repo = target.repo ? ['-R', target.repo] : [];
+  let found: JsonResult | undefined;
+  if (target.cli === 'glab') {
+    const argv = ['glab', 'mr', 'list', ...repo, '--source-branch', branch, '--output', 'json'];
+    found = await jsonCall($, argv, init);
+  } else {
+    const argv = ['gh', 'pr', 'list', ...repo, '--head', branch, '--state', 'open'];
+    // `[HOST/]OWNER/REPO`: the owner picks the account to try first.
+    const owner = target.repo?.split('/').at(-2) ?? '';
+    const auth = await githubAccounts($);
+    found = await githubJson($, owner, auth, [...argv, '--json', 'url', '--limit', '1'], init);
+  }
+  return found && 'value' in found ? listedPrUrlOf(found.value) : undefined;
+}
+
+/**
+ * Looks up the PR a create without a printed URL made (`lookupCreated`, from
+ * `cwd`, the directory the create call started in; from Claude Code's own
+ * directory when `cwd` is unset), then tracks it and fetches when it is new.
+ */
+async function trackLookedUp(
+  $: EngineInterface,
+  target: CreateLookup,
+  cwd: string | undefined,
+  titleOption: string,
+): Promise<void> {
+  const url = await lookupCreated($, target, cwd);
+  if (url && (await track($, [url]))) await refresh($, titleOption);
+}
+
+/**
+ * What the tool uses of a transcript created or updated: the PR URLs
+ * (`trackedUrls`) and, for each `gh pr create` or `glab mr create` whose
+ * output printed none, its lookup target (`createLookupOf`). Also those of
+ * each agent that an Agent tool use started there, nested agents included.
+ * `seen` holds the agent ids already read. An agent that the session cannot
+ * read is skipped.
  */
 async function createdInTranscript(
   $: EngineInterface,
   messages: readonly SessionMessage[],
   seen: Set<string>,
-): Promise<string[]> {
+): Promise<{ urls: string[]; lookups: CreateLookup[] }> {
   const urls: string[] = [];
+  const lookups: CreateLookup[] = [];
   for (const use of messages.flatMap((m) => m.toolUses)) {
-    urls.push(...trackedUrls(use.tool, use.input, use.text ?? ''));
+    const text = use.text ?? '';
+    const found = trackedUrls(use.tool, use.input, text);
+    urls.push(...found);
+    const target = found.length === 0 ? createLookupOf(use.tool, use.input, text) : undefined;
+    if (target) lookups.push(target);
     if (!use.agentId || seen.has(use.agentId)) continue;
     seen.add(use.agentId);
     const child = await $.session.messages({ agentId: use.agentId });
-    if (!('deny' in child)) urls.push(...(await createdInTranscript($, child, seen)));
+    if ('deny' in child) continue;
+    const nested = await createdInTranscript($, child, seen);
+    urls.push(...nested.urls);
+    lookups.push(...nested.lookups);
   }
-  return urls;
+  return { urls, lookups };
 }
 
 /**
  * Tracks the PRs the session created before the band loaded (a restart or
- * resume), then fetches when the session has any.
+ * resume), then fetches when the session has any. The lookups of creates
+ * whose output printed no URL run in the background (`trackLookedUp`), so
+ * the session start does not wait on their network calls. Only a create
+ * that names its source branch is looked up: the checkout's branch now may
+ * be another one, whose open PR the session did not create.
  */
 async function backfill($: EngineInterface, titleOption: string): Promise<void> {
-  const urls = await createdInTranscript($, await $.session.messages(), new Set());
+  const { urls, lookups } = await createdInTranscript($, await $.session.messages(), new Set());
   await track($, urls);
   if ((await read($, created)).length > 0) inBackground($, refresh($, titleOption));
+  for (const target of lookups) {
+    if (target.branch === undefined) continue;
+    inBackground($, trackLookedUp($, target, undefined, titleOption));
+  }
 }
 
 /**
@@ -799,7 +901,8 @@ function summaryOf(count: number, snap: Snapshot): string {
  * Registers the band: at session start, the `/my-pr-links` command, the
  * backfill of PRs created or updated earlier in the session and a one-minute tick that
  * refreshes a stale snapshot; a `tool.call` observer that tracks each PR a
- * call creates or updates, in the main loop or a subagent's; the command's toggle,
+ * call creates or updates, in the main loop or a subagent's (a create whose
+ * output printed no URL is looked up by repo and source branch); the command's toggle,
  * `list`, `refresh`, `open <ref> [ci]` and `add <url>`; and the band drawn on
  * `AbovePrompt`. `options.task_title_cmd` is the title command option.
  */
@@ -822,9 +925,19 @@ export const register: Register = (on, options) => {
   });
 
   on('tool.call', async ($, e, next) => {
+    /*
+     * The directory the call starts in, read before the call: a `cd` in the
+     * command is relative to it, and it can differ from the session's
+     * directory after the call (a subagent's shell, a `cd` out of the project).
+     * Read only for a create, the one call that can need it.
+     */
+    const before = createLookupOf(e.tool, e, '') ? await $.session.cwd() : undefined;
     const ran = await next(e);
-    const urls = trackedUrls(e.tool, e, ran.text ?? '');
+    const text = ran.text ?? '';
+    const urls = trackedUrls(e.tool, e, text);
     if (urls.length > 0 && (await track($, urls))) inBackground($, refresh($, titleOption));
+    const target = urls.length === 0 ? createLookupOf(e.tool, e, text) : undefined;
+    if (target) inBackground($, trackLookedUp($, target, before, titleOption));
     return ran;
   }).catch(($, e, next) => next(e));
 
