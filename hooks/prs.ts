@@ -382,9 +382,10 @@ const DEFAULT_BRANCHES = new Set([
 /**
  * Whether a branch is a work branch: named, and not a default branch such as
  * `main` (any case). Only a work branch forms a shared-branch group or a
- * link of a stack.
+ * link of a stack, or is looked up for a create whose output printed no PR
+ * URL (a default branch's open PRs are not the session's).
  */
-const isWorkBranch = (branch: string) =>
+export const isWorkBranch = (branch: string) =>
   Boolean(branch) && !DEFAULT_BRANCHES.has(branch.toLowerCase());
 
 /**
@@ -1371,6 +1372,19 @@ function updateUrlOf(step: string): string | undefined {
 }
 
 /**
+ * The shell words of one step with their quotes removed, up to an unquoted
+ * `#`, which starts a shell comment.
+ */
+function wordsOf(step: string): string[] {
+  const words: string[] = [];
+  for (const [raw] of step.matchAll(SHELL_WORD)) {
+    if (raw.startsWith('#')) break;
+    words.push(raw.replace(/"([^"]*)"|'([^']*)'/g, '$1$2'));
+  }
+  return words;
+}
+
+/**
  * The PR URL one `gh pr <verb>` step names in its literal arguments: the
  * first argument after the verb that is a github.com PR URL, or a number
  * (`12`, quoted `'#12'`) with a literal `-R`, `--repo` or `--repo=` of
@@ -1379,11 +1393,7 @@ function updateUrlOf(step: string): string | undefined {
  * comment and ends the step.
  */
 function stateUrlOf(step: string): string | undefined {
-  const words: string[] = [];
-  for (const [raw] of step.matchAll(SHELL_WORD)) {
-    if (raw.startsWith('#')) break;
-    words.push(raw.replace(/"([^"]*)"|'([^']*)'/g, '$1$2'));
-  }
+  const words = wordsOf(step);
   const at = words.findIndex(
     (word, i) =>
       word === 'gh' && words[i + 1] === 'pr' && GH_PR_UPDATE_VERBS.includes(words[i + 2] ?? ''),
@@ -1455,6 +1465,124 @@ export function trackedUrls(toolName: string, input: object, resultText: string)
   if (kind === 'cli') return prUrlsIn(resultText);
   if (kind === 'api') return prUrlsInResponse(resultText);
   return [];
+}
+
+/**
+ * Where to look up the PR that a `gh pr create` or `glab mr create` created
+ * when its output printed no PR URL (see `createLookupOf`). A missing `repo`
+ * or `branch` comes from `dir`: its git remote and its current branch.
+ */
+export type CreateLookup = {
+  /**
+   * The CLI that created it: `gh` for a GitHub PR, `glab` for a GitLab MR.
+   */
+  cli: 'gh' | 'glab';
+  /**
+   * The create step's literal `-R` / `--repo` value, as given.
+   */
+  repo?: string;
+  /**
+   * The create step's literal source branch: `-H` / `--head` for `gh`,
+   * `-s` / `--source-branch` for `glab`.
+   */
+  branch?: string;
+  /**
+   * The directory the `cd <path>` steps before the create step lead to, each
+   * built on the one before; absolute, or relative to the directory the call started in (see
+   * `runDirOf`); `undefined` when there is none, so that directory applies.
+   */
+  dir?: string;
+};
+
+/**
+ * The directory a create lookup runs in: `dir` (a `CreateLookup.dir`) joined
+ * to `base`, the directory the create call started in. An absolute `dir`, or
+ * a `dir` with no `base`, is itself; no `dir` gives `base`.
+ */
+export function runDirOf(base: string | undefined, dir: string | undefined): string | undefined {
+  if (dir === undefined) return base;
+  if (base === undefined || dir.startsWith('/')) return dir;
+  return `${base.replace(/\/+$/, '')}/${dir}`;
+}
+
+// The flags of each create command that name the repo and the source branch.
+const CREATE_FLAGS = {
+  gh: { repo: ['-R', '--repo'], branch: ['-H', '--head'] },
+  glab: { repo: ['-R', '--repo'], branch: ['-s', '--source-branch'] },
+} as const;
+
+// A word the shell expands (a variable, a command substitution, `~`), so its value is unknown here.
+const isExpanded = (word: string) => /[$`]|^~/.test(word);
+
+/**
+ * The lookup target of a Bash `gh pr create` or `glab mr create` whose
+ * result text holds no PR URL, as when `| tail`, `| head` or `> /dev/null`
+ * cut the URL off: the CLI, the literal `-R` / `--repo` value and source
+ * branch flag of the first create step, and the directory the `cd` steps
+ * before it lead to (see `CreateLookup.dir`). `undefined` when the result holds a PR URL
+ * (`trackedUrls` takes it), the command creates no PR, or a value the
+ * lookup needs is not literal: a flag value the shell expands, or a missing
+ * flag while the `cd` path is not literal.
+ */
+export function createLookupOf(
+  toolName: string,
+  input: object,
+  resultText: string,
+): CreateLookup | undefined {
+  if (toolName !== 'Bash' || prUrlsIn(resultText).length > 0) return undefined;
+  const command = 'command' in input && typeof input.command === 'string' ? input.command : '';
+  let dir: string | undefined;
+  let isDirKnown = true;
+  for (const step of command.split(COMMAND_STEPS)) {
+    const words = wordsOf(step);
+    if (words[0] === 'cd') {
+      const path = words[1];
+      // Each `cd` builds on the one before; a relative one after an unknown directory stays unknown.
+      isDirKnown =
+        path !== undefined &&
+        path !== '-' &&
+        !isExpanded(path) &&
+        (isDirKnown || path.startsWith('/'));
+      dir = isDirKnown ? runDirOf(dir, path) : undefined;
+      continue;
+    }
+    const at = words.findIndex(
+      (word, i) =>
+        (word === 'gh' && words[i + 1] === 'pr') || (word === 'glab' && words[i + 1] === 'mr'),
+    );
+    if (at < 0 || words[at + 2] !== 'create') continue;
+    const cli = words[at] === 'gh' ? 'gh' : 'glab';
+    const flags = CREATE_FLAGS[cli];
+    const found: { repo?: string; branch?: string } = {};
+    for (let i = at + 3; i < words.length; i++) {
+      const word = words[i] ?? '';
+      for (const field of ['repo', 'branch'] as const) {
+        for (const flag of flags[field]) {
+          if (word === flag) found[field] = words[++i];
+          else if (word.startsWith(`${flag}=`)) found[field] = word.slice(flag.length + 1);
+        }
+      }
+    }
+    const { repo, branch } = found;
+    if ([repo, branch].some((value) => value !== undefined && isExpanded(value))) return undefined;
+    if ((repo === undefined || branch === undefined) && !isDirKnown) return undefined;
+    return { cli, repo, branch, dir };
+  }
+  return undefined;
+}
+
+/**
+ * The URL of the first PR in `gh pr list --json url` output (`url`) or
+ * `glab mr list --output json` output (`web_url`); `undefined` when the
+ * list is empty, is not a list, or its first entry has no PR URL.
+ */
+export function listedPrUrlOf(value: unknown): string | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const first: unknown = value[0];
+  if (!first || typeof first !== 'object') return undefined;
+  const fields = first as { url?: unknown; web_url?: unknown };
+  const url = [fields.url, fields.web_url].find((v): v is string => typeof v === 'string');
+  return url !== undefined ? parsePrUrl(url)?.url : undefined;
 }
 
 /**

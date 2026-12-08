@@ -210,8 +210,9 @@ The mod runs these commands as you, with no shell:
 
 | Command             | When                                                             |
 | ------------------- | ---------------------------------------------------------------- |
-| `gh`                | Fetch a GitHub PR (`gh pr view`), find stack members (`gh pr list --head` / `--base`), read logins (`gh auth status`, `gh auth token`) |
-| `glab`              | Fetch a GitLab merge request and its approvals, find stack members (`glab api …/merge_requests?source_branch=` / `?target_branch=`) |
+| `gh`                | Fetch a GitHub PR (`gh pr view`), find stack members (`gh pr list --head` / `--base`), find a created PR whose URL the output lost (`gh pr list --head <branch> --state open`), read logins (`gh auth status`, `gh auth token`) |
+| `glab`              | Fetch a GitLab merge request and its approvals, find stack members (`glab api …/merge_requests?source_branch=` / `?target_branch=`), find a created MR whose URL the output lost (`glab mr list --source-branch`) |
+| `git`               | `git branch --show-current`, when such a create named no source branch |
 | The title command   | Once per ticket key per fetch, when you set one                  |
 | `$BROWSER`, `uname`, `explorer.exe`, `open` or `xdg-open` | When you click a ref or a CI cell, or run `/my-pr-links open` |
 
@@ -219,7 +220,7 @@ The mod runs these commands as you, with no shell:
 
 ### How do I see my pull requests inside Claude Code?
 
-Install the mod and log in `gh` or `glab`. The band then lists the PRs that the session and its subagents create or update with `gh pr create` or `gh pr edit`, `gh pr ready`, `merge`, `close`, `reopen`, `review` or `comment` with a PR URL or a number and `-R owner/repo`, `glab mr create` or `glab mr update`, the matching `gh api` or `glab api` calls, or an MCP tool that creates or updates a PR. To add any other PR, run `/my-pr-links add <url>`.
+Install the mod and log in `gh` or `glab`. The band then lists the PRs that the session and its subagents create or update with `gh pr create` or `gh pr edit`, `gh pr ready`, `merge`, `close`, `reopen`, `review` or `comment` with a PR URL or a number and `-R owner/repo`, `glab mr create` or `glab mr update`, the matching `gh api` or `glab api` calls, or an MCP tool that creates or updates a PR. When `| tail`, `| head` or `> /dev/null` cuts the URL from a `gh pr create` or `glab mr create` output, the mod looks up the open PR of its `-R` repo and source branch (else the repo and branch of the directory it ran in). On a resumed session, the mod looks up only the creates that name their source branch. To add any other PR, run `/my-pr-links add <url>`.
 
 ### Does it work with self-hosted GitLab and GitHub Enterprise?
 

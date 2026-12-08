@@ -21,6 +21,7 @@ import {
   buildGroups,
   changesOf,
   CI_TEXT,
+  createLookupOf,
   fromGithub,
   fromGitlab,
   githubStackCandidates,
@@ -28,6 +29,7 @@ import {
   hasHeaders,
   hoverScopeOf,
   isReadyUnapproved,
+  listedPrUrlOf,
   listText,
   LOOK,
   MAX_STACK_MEMBERS,
@@ -38,6 +40,7 @@ import {
   parsePrUrl,
   rowMarkOf,
   rowTitleOf,
+  runDirOf,
   STACK_MEMBER_MARK,
   stackMembersOf,
   ticketOf,
@@ -130,6 +133,118 @@ test('gh pr create output yields the PR URL', () => {
   const result = `\nCreating pull request for octo-user/docs-build into main in octo-org/docs\n\n${PR_88}\n`;
 
   expect(trackedUrls('Bash', { command: 'gh pr create --fill' }, result)).toEqual([PR_88]);
+});
+
+// What `git push -u` and gh's trailing hint leave after `| tail -2` cut the PR URL off.
+const CUT_PUSH = [
+  ' * [new branch]        HEAD -> bugfix/SHOP-214-fix',
+  "branch 'bugfix/SHOP-214-fix' set up to track 'origin/bugfix/SHOP-214-fix'.",
+].join('\n');
+const CUT_CREATE = [
+  '  - See `gh event listen --help` for other event types.',
+  '  - Event subscriptions are in preview and may not be enabled for your account.',
+].join('\n');
+
+test('a gh pr create whose URL tail cut off gives a lookup by its -R and --head', () => {
+  const command = [
+    'cd /work/web && git push -u origin HEAD 2>&1 | tail -2',
+    'export GH_TOKEN=$(gh auth token --user octo-user)',
+    'gh pr create -R acme/web --draft --base develop --head bugfix/SHOP-214-fix --title "SHOP-214: fix" --body-file /tmp/body.md 2>&1 | tail -2',
+  ].join('; ');
+  const result = `${CUT_PUSH}\n${CUT_CREATE}`;
+
+  expect(trackedUrls('Bash', { command }, result)).toEqual([]);
+  expect(createLookupOf('Bash', { command }, result)).toEqual({
+    cli: 'gh',
+    repo: 'acme/web',
+    branch: 'bugfix/SHOP-214-fix',
+    dir: '/work/web',
+  });
+});
+
+test('a glab mr create with its output cut gives a lookup by -R and -s, or by its cd path', () => {
+  const flags =
+    'glab mr create --repo=acme/platform/shop-api -s feature/SHOP-214-backoff --fill --yes > /dev/null';
+  const bare = 'cd /work/shop-api && glab mr create --fill --yes 2>&1 | head -1';
+  const head = '\nCreating merge request for feature/SHOP-214-backoff into develop in acme/platform/shop-api\n';
+
+  expect(createLookupOf('Bash', { command: flags }, '')).toEqual({
+    cli: 'glab',
+    repo: 'acme/platform/shop-api',
+    branch: 'feature/SHOP-214-backoff',
+    dir: undefined,
+  });
+  expect(createLookupOf('Bash', { command: bare }, head)).toEqual({
+    cli: 'glab',
+    repo: undefined,
+    branch: undefined,
+    dir: '/work/shop-api',
+  });
+  // No cd: the session's directory gives the repo and branch.
+  expect(createLookupOf('Bash', { command: 'gh pr create --fill > /dev/null' }, '')).toEqual({
+    cli: 'gh',
+    repo: undefined,
+    branch: undefined,
+    dir: undefined,
+  });
+});
+
+test('a create whose output has the PR URL, or a call that creates nothing, gives no lookup', () => {
+  const [shopApi] = SESSION_CREATE_CALLS;
+  const ghOut = `\nCreating pull request for octo-user/docs-build into main in octo-org/docs\n\n${PR_88}\n`;
+
+  expect(createLookupOf('Bash', { command: shopApi!.command }, shopApi!.result)).toBeUndefined();
+  expect(createLookupOf('Bash', { command: 'gh pr create --fill' }, ghOut)).toBeUndefined();
+  for (const command of [
+    'git push -u origin HEAD | tail -2',
+    'gh pr view fix-retry | tail -1',
+    'glab mr update 42 --ready > /dev/null',
+    'echo "gh pr create --fill"',
+  ]) {
+    expect(createLookupOf('Bash', { command }, CUT_PUSH)).toBeUndefined();
+  }
+  expect(createLookupOf('Read', { file_path: '/x.md' }, '')).toBeUndefined();
+});
+
+test('a create value the shell expands gives no lookup unless the flags make the cd path moot', () => {
+  const lookup = (command: string) => createLookupOf('Bash', { command }, CUT_CREATE);
+
+  expect(lookup('gh pr create -R acme/web --head "$BRANCH" --fill | tail -2')).toBeUndefined();
+  expect(lookup('cd "$WT" && gh pr create --fill | tail -2')).toBeUndefined();
+  expect(lookup('cd ~/web && gh pr create -R acme/web --fill | tail -2')).toBeUndefined();
+  expect(lookup('cd "$WT" && gh pr create -R acme/web -H fix-retry --fill | tail -2')).toEqual({
+    cli: 'gh',
+    repo: 'acme/web',
+    branch: 'fix-retry',
+    dir: undefined,
+  });
+});
+
+test('a relative cd path is kept and runs under the directory the call started in', () => {
+  const lookup = createLookupOf('Bash', { command: 'cd docs && gh pr create --fill | tail -2' }, CUT_CREATE);
+
+  expect(lookup?.dir).toBe('docs');
+  expect(runDirOf('/work/session/', lookup?.dir)).toBe('/work/session/docs');
+  expect(runDirOf('/work/session', '/work/docs')).toBe('/work/docs');
+  expect(runDirOf('/work/session', undefined)).toBe('/work/session');
+  // Session start has no start directory: the path stays relative to Claude Code's own.
+  expect(runDirOf(undefined, 'docs')).toBe('docs');
+});
+
+test('each cd step builds on the one before it', () => {
+  const lookup = (command: string) => createLookupOf('Bash', { command }, CUT_CREATE);
+
+  expect(lookup('cd /work && cd web && gh pr create --fill | tail -2')?.dir).toBe('/work/web');
+  expect(lookup('cd "$WT" && cd web && gh pr create --fill | tail -2')).toBeUndefined();
+  expect(lookup('cd "$WT" && cd /work/web && gh pr create --fill | tail -2')?.dir).toBe('/work/web');
+});
+
+test('listedPrUrlOf takes the first PR of gh pr list or glab mr list JSON', () => {
+  expect(listedPrUrlOf([{ url: PR_88 }])).toBe(PR_88);
+  expect(listedPrUrlOf([GITLAB_MR_42, GITLAB_MR_43])).toBe(PR_42);
+  expect(listedPrUrlOf([])).toBeUndefined();
+  expect(listedPrUrlOf([{ url: 'https://github.com/octo-org/docs' }])).toBeUndefined();
+  expect(listedPrUrlOf({ message: 'Not Found' })).toBeUndefined();
 });
 
 test('an MCP create_merge_request result yields its web_url', () => {
